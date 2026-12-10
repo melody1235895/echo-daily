@@ -1,0 +1,20 @@
+# === 严禁上传密钥与个人隐私数据到 GitHub ===
+backend/.env
+backend/.env.*
+!backend/.env.example
+backend/data/
+backend/.venv/
+**/__pycache__/
+*.pyc
+.pytest_cache/
+
+# === 移动端构建缓存 ===
+mobile/node_modules/
+mobile/.expo/
+mobile/ios/
+mobile/android/
+mobile/dist/
+*.ipa
+*.log
+.DS_Store
+Thumbs.db

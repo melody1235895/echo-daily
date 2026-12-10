@@ -1,0 +1,45 @@
+{
+  "expo": {
+    "name": "EchoDaily",
+    "slug": "echo-daily",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#FFFFFF"
+    },
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.echodaily.app",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "EchoDaily 需要访问麦克风以在后台持续录制日常对话、语音翻译及夜间睡眠声学监测。",
+        "NSLocalNetworkUsageDescription": "EchoDaily 可连接局域网或公网个人后端服务，用于语音分析与记忆对话。",
+        "UIBackgroundModes": [
+          "audio"
+        ],
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true
+        }
+      }
+    },
+    "plugins": [
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "EchoDaily 需要访问麦克风以录制日常对话用于 Agent 分析。",
+          "enableBackgroundRecording": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#007AFF"
+        }
+      ]
+    ]
+  }
+}

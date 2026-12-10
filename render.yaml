@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: echodaily-backend
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: AI_PROVIDER
+        value: domestic
+      - key: DOMESTIC_ASR_BASE_URL
+        value: https://api.siliconflow.cn/v1
+      - key: DOMESTIC_ASR_MODEL
+        value: FunAudioLLM/SenseVoiceSmall
+      - key: DOMESTIC_ASR_API_KEY
+        sync: false
+      - key: DOMESTIC_LLM_BASE_URL
+        value: https://api.deepseek.com/v1
+      - key: DOMESTIC_LLM_MODEL
+        value: deepseek-chat
+      - key: DOMESTIC_LLM_API_KEY
+        sync: false
+      - key: APP_API_TOKEN
+        generateValue: true
+      - key: AUTO_REVIEW_INTERVAL_HOURS
+        value: "3"

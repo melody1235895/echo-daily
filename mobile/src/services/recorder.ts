@@ -1,0 +1,493 @@
+import { Platform } from "react-native";
+import {
+  AudioModule,
+  AudioQuality,
+  IOSOutputFormat,
+  requestRecordingPermissionsAsync,
+  setAudioModeAsync,
+  type AudioRecorder,
+  type RecordingOptions,
+} from "expo-audio";
+import { File } from "expo-file-system";
+import { AppSettings, ConversationSegment, DailyReport } from "../types";
+import { generateDailyReport, uploadAudioChunk } from "./api";
+
+/**
+ * 16kHz Mono AAC @ 24kbps (~10.8 MB/hour), ideal for all-day voice capture.
+ */
+export const VOICE_RECORDING_OPTIONS: RecordingOptions = {
+  extension: ".m4a",
+  sampleRate: 16000,
+  numberOfChannels: 1,
+  bitRate: 24000,
+  isMeteringEnabled: true,
+  android: {
+    outputFormat: "mpeg4",
+    audioEncoder: "aac",
+  },
+  ios: {
+    extension: ".m4a",
+    outputFormat: IOSOutputFormat.MPEG4AAC,
+    audioQuality: AudioQuality.MEDIUM,
+    sampleRate: 16000,
+    linearPCMBitDepth: 16,
+    linearPCMIsBigEndian: false,
+    linearPCMIsFloat: false,
+  },
+  web: {
+    mimeType: "audio/webm",
+    bitsPerSecond: 24000,
+  },
+};
+
+/**
+ * expo-audio's native AudioModule.AudioRecorder constructor expects flattened
+ * platform-specific options (same transform as internal createRecordingOptions).
+ */
+export function buildPlatformRecordingOptions(
+  options: RecordingOptions = VOICE_RECORDING_OPTIONS
+): Partial<RecordingOptions> {
+  const common = {
+    extension: options.extension,
+    sampleRate: options.sampleRate,
+    numberOfChannels: options.numberOfChannels,
+    bitRate: options.bitRate,
+    isMeteringEnabled: options.isMeteringEnabled ?? true,
+  };
+  if (Platform.OS === "ios") {
+    return { ...common, ...options.ios } as unknown as Partial<RecordingOptions>;
+  }
+  if (Platform.OS === "android") {
+    return {
+      ...common,
+      ...options.android,
+    } as unknown as Partial<RecordingOptions>;
+  }
+  return { ...common, ...options.web } as unknown as Partial<RecordingOptions>;
+}
+
+export function safeDeleteLocalAudio(uri: string | null | undefined) {
+  if (!uri) return;
+  try {
+    const f = new File(uri);
+    if (f.exists) {
+      f.delete();
+    }
+  } catch {
+    // ignore cleanup errors
+  }
+}
+
+export interface RecorderState {
+  isRecording: boolean;
+  isPrivacyPaused: boolean;
+  meteringDb: number;
+  isVoiceActive: boolean;
+  chunkElapsedSec: number;
+  uploadedCount: number;
+  skippedSilentCount: number;
+  lastStatusText: string;
+  nextAutoReviewAt: string | null;
+}
+
+type StateListener = (state: RecorderState) => void;
+type SegmentListener = (seg: ConversationSegment) => void;
+type ReviewListener = (report: DailyReport) => void;
+
+export class AllDayRecorderEngine {
+  private recorder: AudioRecorder | null = null;
+  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private autoReviewTimer: ReturnType<typeof setInterval> | null = null;
+  private settings: AppSettings;
+  private state: RecorderState = {
+    isRecording: false,
+    isPrivacyPaused: false,
+    meteringDb: -160,
+    isVoiceActive: false,
+    chunkElapsedSec: 0,
+    uploadedCount: 0,
+    skippedSilentCount: 0,
+    lastStatusText: "待机中",
+    nextAutoReviewAt: null,
+  };
+
+  private onStateChange: StateListener;
+  private onSegmentUploaded: SegmentListener;
+  private onAutoReviewCompleted?: ReviewListener;
+
+  private chunkStartedAt: Date = new Date();
+  private speechFramesInChunk = 0;
+  private consecutiveSilenceMs = 0;
+  private isRotating = false;
+  private isTransitioning = false;
+
+  constructor(
+    settings: AppSettings,
+    onStateChange: StateListener,
+    onSegmentUploaded: SegmentListener,
+    onAutoReviewCompleted?: ReviewListener
+  ) {
+    this.settings = settings;
+    this.onStateChange = onStateChange;
+    this.onSegmentUploaded = onSegmentUploaded;
+    this.onAutoReviewCompleted = onAutoReviewCompleted;
+  }
+
+  updateSettings(settings: AppSettings) {
+    const prevHours = this.settings.autoReviewIntervalHours;
+    this.settings = settings;
+    if (this.state.isRecording && prevHours !== settings.autoReviewIntervalHours) {
+      this.scheduleAutoReview();
+    }
+  }
+
+  getState(): RecorderState {
+    return { ...this.state };
+  }
+
+  private emit(patch: Partial<RecorderState>) {
+    this.state = { ...this.state, ...patch };
+    this.onStateChange({ ...this.state });
+  }
+
+  private async configureAudioSession() {
+    const perm = await requestRecordingPermissionsAsync();
+    if (!perm.granted) {
+      throw new Error(
+        "未获得麦克风权限，请在 iPhone 设置中开启 EchoDaily 麦克风权限。"
+      );
+    }
+    await setAudioModeAsync({
+      allowsRecording: true,
+      allowsBackgroundRecording: true,
+      playsInSilentMode: true,
+      shouldPlayInBackground: true,
+      interruptionMode: "doNotMix",
+    });
+  }
+
+  async start(): Promise<void> {
+    if (this.state.isRecording || this.isTransitioning) return;
+    this.isTransitioning = true;
+    try {
+      await this.configureAudioSession();
+      this.emit({
+        isRecording: true,
+        isPrivacyPaused: false,
+        lastStatusText: `全天候录音已开启 · 每 ${this.settings.autoReviewIntervalHours} 小时自动云端复盘`,
+      });
+      this.scheduleAutoReview();
+      await this.startNewChunk();
+    } catch (err) {
+      this.clearPollTimer();
+      this.clearAutoReviewTimer();
+      this.emit({
+        isRecording: false,
+        isPrivacyPaused: false,
+        nextAutoReviewAt: null,
+        lastStatusText: `启动录音失败: ${(err as Error).message}`,
+      });
+      throw err;
+    } finally {
+      this.isTransitioning = false;
+    }
+  }
+
+  async stop(): Promise<void> {
+    if (!this.state.isRecording || this.isTransitioning) return;
+    this.isTransitioning = true;
+    try {
+      this.clearPollTimer();
+      this.clearAutoReviewTimer();
+      this.emit({
+        isRecording: false,
+        isPrivacyPaused: false,
+        isVoiceActive: false,
+        meteringDb: -160,
+        chunkElapsedSec: 0,
+        nextAutoReviewAt: null,
+        lastStatusText: "正在保存并上传这段对话给 Agent 分析...",
+      });
+      // Manual stop -> forceUpload=true so user's spoken test clip is NEVER discarded by VAD
+      await this.finalizeCurrentChunk(true, true);
+    } finally {
+      this.isTransitioning = false;
+    }
+  }
+
+  async togglePrivacyPause(): Promise<void> {
+    if (!this.state.isRecording || this.isTransitioning) return;
+    this.isTransitioning = true;
+    try {
+      if (this.state.isPrivacyPaused) {
+        this.emit({
+          isPrivacyPaused: false,
+          lastStatusText: "已恢复全天候录音",
+        });
+        await this.startNewChunk();
+      } else {
+        this.clearPollTimer();
+        this.emit({
+          isPrivacyPaused: true,
+          isVoiceActive: false,
+          meteringDb: -160,
+          chunkElapsedSec: 0,
+          lastStatusText: "隐私暂停中（不采集任何声音）",
+        });
+        await this.finalizeCurrentChunk(false, false);
+      }
+    } finally {
+      this.isTransitioning = false;
+    }
+  }
+
+  private clearPollTimer() {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+  }
+
+  private clearAutoReviewTimer() {
+    if (this.autoReviewTimer) {
+      clearInterval(this.autoReviewTimer);
+      this.autoReviewTimer = null;
+    }
+  }
+
+  private formatNextReviewTime(intervalMs: number): string {
+    const next = new Date(Date.now() + intervalMs);
+    return next.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  private scheduleAutoReview() {
+    this.clearAutoReviewTimer();
+    const hours = Math.max(0.25, this.settings.autoReviewIntervalHours || 3);
+    const intervalMs = Math.round(hours * 60 * 60 * 1000);
+    this.emit({ nextAutoReviewAt: this.formatNextReviewTime(intervalMs) });
+
+    this.autoReviewTimer = setInterval(async () => {
+      if (!this.state.isRecording) return;
+      this.emit({
+        lastStatusText: `到达 ${hours} 小时周期，自动上传并生成云端复盘（持续录音不中断）...`,
+        nextAutoReviewAt: this.formatNextReviewTime(intervalMs),
+      });
+      try {
+        // 1) Seamlessly flush current chunk to cloud while keeping recording running
+        if (!this.state.isPrivacyPaused && !this.isRotating) {
+          await this.rotateChunk();
+        }
+        // 2) Trigger cloud content review automatically
+        const report = await generateDailyReport(this.settings);
+        this.emit({
+          lastStatusText: `已自动完成定时云端复盘（${new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+          })}）`,
+        });
+        this.onAutoReviewCompleted?.(report);
+      } catch {
+        // If no segments yet or temporary network hiccup, stay recording quietly
+      }
+    }, intervalMs);
+  }
+
+  private async startNewChunk(): Promise<void> {
+    if (!this.state.isRecording || this.state.isPrivacyPaused) return;
+    this.clearPollTimer();
+    this.chunkStartedAt = new Date();
+    this.speechFramesInChunk = 0;
+    this.consecutiveSilenceMs = 0;
+
+    const platformOpts = buildPlatformRecordingOptions(VOICE_RECORDING_OPTIONS);
+    const rec = new AudioModule.AudioRecorder(platformOpts);
+    await rec.prepareToRecordAsync(platformOpts);
+    rec.record();
+    this.recorder = rec;
+
+    this.pollTimer = setInterval(() => {
+      if (
+        !this.recorder ||
+        !this.state.isRecording ||
+        this.state.isPrivacyPaused
+      ) {
+        return;
+      }
+      let status;
+      try {
+        status = this.recorder.getStatus();
+      } catch {
+        return;
+      }
+      if (!status.isRecording) return;
+
+      const db = typeof status.metering === "number" ? status.metering : -160;
+      const elapsedSec = Math.floor((status.durationMillis || 0) / 1000);
+      const voiceActive = db >= this.settings.vadThresholdDb;
+
+      if (voiceActive) {
+        this.speechFramesInChunk += 1;
+        this.consecutiveSilenceMs = 0;
+      } else {
+        this.consecutiveSilenceMs += 500;
+      }
+
+      this.emit({
+        meteringDb: Math.round(db),
+        isVoiceActive: voiceActive,
+        chunkElapsedSec: elapsedSec,
+      });
+
+      const hitMaxDuration = elapsedSec >= this.settings.chunkDurationSec;
+      const hitNaturalPause =
+        this.speechFramesInChunk >= 4 &&
+        elapsedSec >= 20 &&
+        this.consecutiveSilenceMs >= 25000;
+
+      if ((hitMaxDuration || hitNaturalPause) && !this.isRotating) {
+        this.rotateChunk();
+      }
+    }, 500);
+  }
+
+  private async rotateChunk(): Promise<void> {
+    if (this.isRotating) return;
+    this.isRotating = true;
+    try {
+      this.clearPollTimer();
+      await this.finalizeCurrentChunk(true, false);
+      if (this.state.isRecording && !this.state.isPrivacyPaused) {
+        await this.startNewChunk();
+      }
+    } catch (err) {
+      this.emit({
+        lastStatusText: `切片切换异常（将尝试恢复）: ${(err as Error).message}`,
+      });
+    } finally {
+      this.isRotating = false;
+    }
+  }
+
+  private async finalizeCurrentChunk(
+    shouldUploadIfSpeech: boolean,
+    forceUpload: boolean
+  ): Promise<void> {
+    const rec = this.recorder;
+    this.recorder = null;
+    if (!rec) return;
+
+    const endedAt = new Date();
+    const hadSpeech = forceUpload || this.speechFramesInChunk >= 2;
+    const durationSec = Math.max(
+      1,
+      (endedAt.getTime() - this.chunkStartedAt.getTime()) / 1000
+    );
+
+    let uri: string | null = null;
+    try {
+      const preStopStatus = rec.getStatus();
+      await rec.stop();
+      uri = rec.uri || preStopStatus.url || null;
+      // Release native AVAudioRecorder handle cleanly after stopping
+      try {
+        (rec as unknown as { release?: () => void }).release?.();
+      } catch {
+        // ignore if already released
+      }
+    } catch (err) {
+      this.emit({
+        lastStatusText: `停止录音失败: ${(err as Error).message}`,
+      });
+      return;
+    }
+
+    if (!uri) {
+      this.emit({
+        lastStatusText: "未获取到录音文件，请检查麦克风权限后重试",
+      });
+      return;
+    }
+
+    // Wait briefly for iOS AVAudioRecorder to finish flushing the .m4a MOOV atom to disk
+    await new Promise((r) => setTimeout(r, 350));
+
+    // Verify local audio file is non-empty before attempting upload
+    try {
+      const localFile = new File(uri);
+      if (!localFile.exists || (localFile.size ?? 0) < 200) {
+        safeDeleteLocalAudio(uri);
+        this.emit({
+          lastStatusText: "录音时间太短（文件为空），已自动忽略",
+        });
+        return;
+      }
+    } catch {
+      // Proceed to upload if size probe fails
+    }
+
+    if (!shouldUploadIfSpeech || !hadSpeech) {
+      safeDeleteLocalAudio(uri);
+      if (shouldUploadIfSpeech && !hadSpeech) {
+        this.emit({
+          skippedSilentCount: this.state.skippedSilentCount + 1,
+          lastStatusText: "端侧 VAD 已过滤静音片段（未上传）",
+        });
+      }
+      return;
+    }
+
+    const startedIso = this.chunkStartedAt.toISOString();
+    const endedIso = endedAt.toISOString();
+    this.emit({ lastStatusText: "正在上传音频至 Agent 转写分析..." });
+
+    try {
+      let seg: ConversationSegment | null = null;
+      let lastErr: Error | null = null;
+
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          if (attempt > 1) {
+            this.emit({
+              lastStatusText: `网络波动，正在自动重试上传 (${attempt}/3)...`,
+            });
+            await new Promise((r) => setTimeout(r, 1500 * attempt));
+          }
+          seg = await uploadAudioChunk(
+            this.settings,
+            uri,
+            startedIso,
+            endedIso,
+            durationSec
+          );
+          lastErr = null;
+          break;
+        } catch (err) {
+          lastErr = err as Error;
+        }
+      }
+
+      if (lastErr) {
+        throw lastErr;
+      }
+
+      if (seg) {
+        this.emit({
+          uploadedCount: this.state.uploadedCount + 1,
+          lastStatusText: `分析完成！已存入时间线（${new Date().toLocaleTimeString()}）`,
+        });
+        this.onSegmentUploaded(seg);
+      } else {
+        this.emit({
+          skippedSilentCount: this.state.skippedSilentCount + 1,
+          lastStatusText: "云端判定未听到有效人声，原始音频已销毁",
+        });
+      }
+    } catch (err) {
+      this.emit({
+        lastStatusText: `上传失败(已重试3次): ${(err as Error).message}`,
+      });
+    } finally {
+      safeDeleteLocalAudio(uri);
+    }
+  }
+}
