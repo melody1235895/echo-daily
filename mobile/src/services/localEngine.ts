@@ -193,57 +193,134 @@ export async function localUploadAudioChunk(
   const now = new Date();
   const dateStr = todayDateStr(now);
   const nowIso = now.toISOString();
-  const segId = allocateId(db);
 
-  const createdTodos: TodoItem[] = analysis.todos.map((t) => ({
-    id: allocateId(db),
-    segment_id: segId,
-    date_str: dateStr,
-    title: t.title,
-    owner: t.owner || "我",
-    due_hint: t.due_hint || "",
-    priority: t.priority,
-    completed: false,
-    created_at: nowIso,
-  }));
+  // Check if we should stitch into the latest ongoing conversation on the same day
+  // (gap <= 90s and merged duration <= 15 minutes) so 25s ASR slices appear as ONE complete conversation!
+  const latestSeg = db.segments.find((s) => s.date_str === dateStr);
+  const startedMs = new Date(startedAtIso).getTime();
+  const latestEndedMs = latestSeg ? new Date(latestSeg.ended_at).getTime() : 0;
+  const gapSec = latestSeg ? Math.abs(startedMs - latestEndedMs) / 1000 : Infinity;
+  const shouldStitch =
+    Boolean(latestSeg) &&
+    gapSec <= 90 &&
+    (latestSeg!.duration_sec || 0) + Math.round(durationSec) <= 900;
 
-  const segment: ConversationSegment = {
-    id: segId,
-    date_str: dateStr,
-    started_at: startedAtIso,
-    ended_at: endedAtIso,
-    duration_sec: Math.round(durationSec),
-    summary: analysis.summary,
-    utterances: analysis.utterances,
-    mood_label: analysis.mood_label,
-    mood_score: analysis.mood_score,
-    my_speaking_ratio: analysis.my_speaking_ratio,
-    topics: analysis.topics,
-    communication_note: analysis.communication_note,
-    provider_used: "local-direct (SenseVoice + DeepSeek)",
-    raw_audio_deleted: true,
-    todos: createdTodos,
-  };
+  let targetSegment: ConversationSegment;
 
-  db.segments.unshift(segment);
-  if (createdTodos.length > 0) {
-    db.todos.unshift(...createdTodos);
-  }
-  if (analysis.expenses.length > 0) {
-    saveExpensesInDb(
-      db,
-      analysis.expenses,
-      "auto_chunk",
-      segId,
-      analysis.mood_label
-    );
-  }
-  if (analysis.people_mentions.length > 0) {
-    upsertPeopleInDb(db, analysis.people_mentions, dateStr, analysis.summary);
+  if (shouldStitch && latestSeg) {
+    const segId = latestSeg.id;
+    const createdTodos: TodoItem[] = analysis.todos.map((t) => ({
+      id: allocateId(db),
+      segment_id: segId,
+      date_str: dateStr,
+      title: t.title,
+      owner: t.owner || "我",
+      due_hint: t.due_hint || "",
+      priority: t.priority,
+      completed: false,
+      created_at: nowIso,
+    }));
+
+    const prevDur = Math.max(1, latestSeg.duration_sec || 1);
+    const addDur = Math.max(1, Math.round(durationSec));
+    const totalDur = prevDur + addDur;
+
+    latestSeg.ended_at = endedAtIso;
+    latestSeg.duration_sec = totalDur;
+    latestSeg.utterances = [...latestSeg.utterances, ...analysis.utterances];
+    latestSeg.topics = dedupStrings([...latestSeg.topics, ...analysis.topics], 6);
+    latestSeg.mood_score =
+      Math.round(
+        ((latestSeg.mood_score * prevDur + analysis.mood_score * addDur) /
+          totalDur) *
+          100
+      ) / 100;
+    latestSeg.my_speaking_ratio =
+      Math.round(
+        ((latestSeg.my_speaking_ratio * prevDur +
+          analysis.my_speaking_ratio * addDur) /
+          totalDur) *
+          100
+      ) / 100;
+    latestSeg.mood_label = analysis.mood_label || latestSeg.mood_label;
+    if (
+      analysis.summary &&
+      !latestSeg.summary.includes(analysis.summary)
+    ) {
+      latestSeg.summary = `${latestSeg.summary}；${analysis.summary}`.slice(0, 260);
+    }
+    if (analysis.communication_note) {
+      latestSeg.communication_note = analysis.communication_note;
+    }
+    if (createdTodos.length > 0) {
+      latestSeg.todos = [...latestSeg.todos, ...createdTodos];
+      db.todos.unshift(...createdTodos);
+    }
+    if (analysis.expenses.length > 0) {
+      saveExpensesInDb(
+        db,
+        analysis.expenses,
+        "auto_chunk",
+        segId,
+        analysis.mood_label
+      );
+    }
+    if (analysis.people_mentions.length > 0) {
+      upsertPeopleInDb(db, analysis.people_mentions, dateStr, analysis.summary);
+    }
+    targetSegment = { ...latestSeg };
+  } else {
+    const segId = allocateId(db);
+    const createdTodos: TodoItem[] = analysis.todos.map((t) => ({
+      id: allocateId(db),
+      segment_id: segId,
+      date_str: dateStr,
+      title: t.title,
+      owner: t.owner || "我",
+      due_hint: t.due_hint || "",
+      priority: t.priority,
+      completed: false,
+      created_at: nowIso,
+    }));
+
+    targetSegment = {
+      id: segId,
+      date_str: dateStr,
+      started_at: startedAtIso,
+      ended_at: endedAtIso,
+      duration_sec: Math.round(durationSec),
+      summary: analysis.summary,
+      utterances: analysis.utterances,
+      mood_label: analysis.mood_label,
+      mood_score: analysis.mood_score,
+      my_speaking_ratio: analysis.my_speaking_ratio,
+      topics: analysis.topics,
+      communication_note: analysis.communication_note,
+      provider_used: "local-direct (SenseVoice + DeepSeek)",
+      raw_audio_deleted: true,
+      todos: createdTodos,
+    };
+
+    db.segments.unshift(targetSegment);
+    if (createdTodos.length > 0) {
+      db.todos.unshift(...createdTodos);
+    }
+    if (analysis.expenses.length > 0) {
+      saveExpensesInDb(
+        db,
+        analysis.expenses,
+        "auto_chunk",
+        segId,
+        analysis.mood_label
+      );
+    }
+    if (analysis.people_mentions.length > 0) {
+      upsertPeopleInDb(db, analysis.people_mentions, dateStr, analysis.summary);
+    }
   }
 
   await saveLocalDb(db);
-  return segment;
+  return targetSegment;
 }
 
 export async function localUndoRecentMinutes(

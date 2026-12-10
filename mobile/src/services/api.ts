@@ -59,8 +59,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   llmModel: "deepseek-chat",
   apiBaseUrl: "https://echodaily-backend.onrender.com",
   apiToken: "",
-  chunkDurationSec: 150,
-  vadThresholdDb: -48,
+  chunkDurationSec: 25,
+  vadThresholdDb: -58,
   autoReviewIntervalHours: 3,
   monthlyBudget: 3000,
 };
@@ -73,13 +73,27 @@ export async function loadSettings(): Promise<AppSettings> {
   try {
     const raw = await AsyncStorage.getItem(SETTINGS_KEY);
     if (raw) {
-      return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+      const merged = { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } as AppSettings;
+      // v2.1 migration: enforce <=25s chunk for SenseVoiceSmall 30s window & -58dB VAD
+      if (merged.chunkDurationSec > 30) {
+        merged.chunkDurationSec = 25;
+      }
+      if (merged.vadThresholdDb === -48) {
+        merged.vadThresholdDb = -58;
+      }
+      return merged;
     }
     // Migrate legacy v1 settings if present, defaulting storageMode to "local"
     const legacy = await AsyncStorage.getItem("@echo_daily_settings_v1");
     if (legacy) {
       const parsed = JSON.parse(legacy);
-      return { ...DEFAULT_SETTINGS, ...parsed, storageMode: "local" };
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        storageMode: "local",
+        chunkDurationSec: 25,
+        vadThresholdDb: -58,
+      };
     }
     return DEFAULT_SETTINGS;
   } catch {

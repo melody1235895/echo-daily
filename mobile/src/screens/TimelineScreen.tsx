@@ -90,6 +90,11 @@ export const TimelineScreen: React.FC<Props> = ({
             hour: "2-digit",
             minute: "2-digit",
           });
+          const durSec = Math.max(1, Math.round(seg.duration_sec || 0));
+          const durLabel =
+            durSec >= 60
+              ? `${Math.floor(durSec / 60)}分${durSec % 60}秒`
+              : `${durSec}秒`;
           const myPct = Math.round(seg.my_speaking_ratio * 100);
 
           return (
@@ -105,7 +110,9 @@ export const TimelineScreen: React.FC<Props> = ({
                 style={styles.cardInner}
               >
                 <View style={styles.cardTop}>
-                  <Text style={styles.time}>{timeLabel}</Text>
+                  <Text style={styles.time}>
+                    {timeLabel} · {durLabel}
+                  </Text>
                   <View style={styles.pillRow}>
                     <View style={styles.pill}>
                       <Text style={styles.pillText}>{seg.mood_label}</Text>
@@ -171,7 +178,9 @@ export const TimelineScreen: React.FC<Props> = ({
 
                 <View style={styles.expandRow}>
                   <Text style={styles.expandHint}>
-                    {isOpen ? "收起逐字记录" : "展开逐字记录"}
+                    {isOpen
+                      ? `收起完整逐字记录（共 ${seg.utterances.length} 句）`
+                      : `展开完整逐字记录（共 ${seg.utterances.length} 句）`}
                   </Text>
                   <Ionicons
                     name={isOpen ? "chevron-up" : "chevron-down"}

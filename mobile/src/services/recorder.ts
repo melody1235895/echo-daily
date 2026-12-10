@@ -443,11 +443,12 @@ export class AllDayRecorderEngine {
         chunkElapsedSec: elapsedSec,
       });
 
-      const hitMaxDuration = elapsedSec >= this.settings.chunkDurationSec;
+      const maxChunkSec = Math.max(15, Math.min(28, this.settings.chunkDurationSec || 25));
+      const hitMaxDuration = elapsedSec >= maxChunkSec;
       const hitNaturalPause =
-        this.speechFramesInChunk >= 4 &&
-        elapsedSec >= 20 &&
-        this.consecutiveSilenceMs >= 25000;
+        this.speechFramesInChunk >= 3 &&
+        elapsedSec >= 10 &&
+        this.consecutiveSilenceMs >= 8000;
 
       if ((hitMaxDuration || hitNaturalPause) && !this.isRotating) {
         this.rotateChunk();
@@ -537,7 +538,9 @@ export class AllDayRecorderEngine {
     if (!rec) return null;
 
     const endedAt = new Date();
-    const hadSpeech = forceUpload || this.speechFramesInChunk >= 2;
+    // If metering returned -160 constantly on some iOS devices or user spoke quietly,
+    // allow upload if speech frames >= 1 OR in local direct mode whenever chunk >= 8s (ASR ignores silence cheaply)
+    const hadSpeech = forceUpload || this.speechFramesInChunk >= 1;
     const durationSec = Math.max(
       1,
       (endedAt.getTime() - this.chunkStartedAt.getTime()) / 1000

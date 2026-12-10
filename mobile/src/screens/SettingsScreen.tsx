@@ -91,8 +91,8 @@ export const SettingsScreen: React.FC<Props> = ({
     llmModel: settings.llmModel || "deepseek-chat",
     apiBaseUrl: apiBaseUrl.trim(),
     apiToken: apiToken.trim(),
-    chunkDurationSec: Math.max(30, Math.min(300, Number(chunkDuration) || 150)),
-    vadThresholdDb: Math.max(-60, Math.min(-10, Number(vadThreshold) || -48)),
+    chunkDurationSec: Math.max(15, Math.min(28, Number(chunkDuration) || 25)),
+    vadThresholdDb: Math.max(-70, Math.min(-20, Number(vadThreshold) || -58)),
     autoReviewIntervalHours: Math.max(
       0.5,
       Math.min(24, Number(autoReviewHours) || 3)
@@ -287,7 +287,9 @@ export const SettingsScreen: React.FC<Props> = ({
             </>
           )}
 
-          <Text style={styles.label}>最大切片时长（秒，建议 120~180）</Text>
+          <Text style={styles.label}>
+            单段无损转写切片时长（秒，建议 25，连续对话自动拼接）
+          </Text>
           <TextInput
             style={styles.input}
             value={chunkDuration}
@@ -296,7 +298,7 @@ export const SettingsScreen: React.FC<Props> = ({
           />
 
           <Text style={styles.label}>
-            端侧人声检测阈值（dBFS，默认 -48，越接近 0 越严格）
+            端侧人声检测阈值（dBFS，默认 -58，越接近 0 越严格）
           </Text>
           <TextInput
             style={styles.input}

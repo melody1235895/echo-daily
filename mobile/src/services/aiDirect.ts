@@ -348,9 +348,9 @@ export async function analyzeSegmentDirect(
     "请根据语音转写文本分析说话人（尽量区分'我'和'对方1'）、情绪、发言占比、纪要、待办事项、" +
     "用户本人真实发生的消费记账以及对话中提到的具名人物档案，" +
     "严格返回一个 JSON 对象，包含字段：" +
-    "has_meaningful_speech(bool), summary(string), " +
-    "utterances([{speaker, text, emotion}]), mood_label(string), " +
-    "mood_score(-1.0到1.0浮点数), my_speaking_ratio(0.0到1.0浮点数), " +
+    "has_meaningful_speech(bool), summary(string，一句简明摘要), " +
+    "utterances([{speaker, text, emotion}])（重要：必须逐句完整保留转写原文的全部内容，严禁删减、省略、改写或只保留最后几句！）, " +
+    "mood_label(string), mood_score(-1.0到1.0浮点数), my_speaking_ratio(0.0到1.0浮点数), " +
     "topics(string数组), communication_note(string), " +
     "todos([{title, owner, due_hint, priority: high|medium|low}]), " +
     "expenses([{item, amount, category(餐饮|交通|购物|日用|娱乐|人情|医疗|办公|居住|其他), merchant, record_type(expense|income), note}])" +
@@ -368,7 +368,7 @@ export async function analyzeSegmentDirect(
   );
   const data = parseJsonSafe(raw);
 
-  const utterances: Utterance[] = Array.isArray(data.utterances)
+  let utterances: Utterance[] = Array.isArray(data.utterances)
     ? data.utterances
         .filter((u): u is Record<string, unknown> => Boolean(u && typeof u === "object"))
         .filter((u) => Boolean(u.text))
@@ -377,7 +377,21 @@ export async function analyzeSegmentDirect(
           text: String(u.text || ""),
           emotion: String(u.emotion || "平和"),
         }))
-    : [{ speaker: "我", text: transcript, emotion: "平和" }];
+    : [];
+
+  // Programmatic verbatim safeguard: if LLM dropped >35% of transcript characters, preserve full verbatim text
+  const llmTextLen = utterances.reduce((acc, u) => acc + u.text.trim().length, 0);
+  if (utterances.length === 0 || (transcript.length >= 20 && llmTextLen < transcript.length * 0.65)) {
+    const sentences = transcript
+      .split(/(?<=[。！？.!?])\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    utterances = (sentences.length > 0 ? sentences : [transcript]).map((s) => ({
+      speaker: "我",
+      text: s,
+      emotion: String(data.mood_label || "平和").slice(0, 16),
+    }));
+  }
 
   const todos: ExtractedTodoDraft[] = Array.isArray(data.todos)
     ? data.todos
