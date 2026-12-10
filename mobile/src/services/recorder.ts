@@ -395,7 +395,11 @@ export class AllDayRecorderEngine {
     await rec.prepareToRecordAsync(platformOpts);
     rec.record();
     this.recorder = rec;
+    this.attachPollTimer();
+  }
 
+  private attachPollTimer() {
+    this.clearPollTimer();
     this.pollTimer = setInterval(() => {
       if (
         !this.recorder ||
@@ -443,7 +447,10 @@ export class AllDayRecorderEngine {
         chunkElapsedSec: elapsedSec,
       });
 
-      const maxChunkSec = Math.max(15, Math.min(28, this.settings.chunkDurationSec || 25));
+      const maxChunkSec = Math.max(
+        15,
+        Math.min(28, this.settings.chunkDurationSec || 25)
+      );
       const hitMaxDuration = elapsedSec >= maxChunkSec;
       const hitNaturalPause =
         this.speechFramesInChunk >= 3 &&
@@ -498,22 +505,89 @@ export class AllDayRecorderEngine {
   }
 
   /**
-   * Non-blocking chunk rotation:
-   * 1) Stop current recorder and grab file URI (<400ms)
-   * 2) IMMEDIATELY start next recorder so iOS background audio session NEVER drops
-   * 3) Upload previous chunk asynchronously in background queue
+   * Zero-gap dual-recorder handoff (v2.2):
+   * 1) Pre-allocate and prepare next AudioRecorder WHILE current recorder is still active
+   * 2) Attempt true overlap (start next before stopping old), or instant <5ms handoff with ZERO sleep
+   * 3) Perform MOOV flush wait + file verification + upload asynchronously in background queue
+   * This prevents iOS from ever seeing 0 active recorders and freezing the background process.
    */
   private async rotateChunk(): Promise<void> {
     if (this.isRotating) return;
     this.isRotating = true;
     try {
+      const oldRec = this.recorder;
+      const oldStartedAt = this.chunkStartedAt;
+      const oldHadSpeech = this.speechFramesInChunk >= 1;
       this.clearPollTimer();
-      const job = await this.stopAndExtractCurrentChunk(true, false);
+
+      // Step 1: Prepare next recorder while oldRec is still holding iOS background audio lock
+      let nextRec: AudioRecorder | null = null;
+      let nextStartedOverlap = false;
       if (this.state.isRecording && !this.state.isPrivacyPaused) {
-        await this.startNewChunk();
+        const platformOpts = buildPlatformRecordingOptions(VOICE_RECORDING_OPTIONS);
+        nextRec = new AudioModule.AudioRecorder(platformOpts);
+        await nextRec.prepareToRecordAsync(platformOpts);
+        try {
+          nextRec.record();
+          nextStartedOverlap = Boolean(nextRec.getStatus()?.isRecording);
+        } catch {
+          nextStartedOverlap = false;
+        }
       }
-      if (job) {
-        this.enqueueUpload(job);
+
+      // Step 2: Stop oldRec immediately (NO 350ms sleep here!)
+      let oldUri: string | null = null;
+      const endedAt = new Date();
+      if (oldRec) {
+        try {
+          const preStop = oldRec.getStatus();
+          await oldRec.stop();
+          oldUri = oldRec.uri || preStop.url || null;
+          try {
+            (oldRec as unknown as { release?: () => void }).release?.();
+          } catch {
+            // ignore release errors
+          }
+        } catch {
+          // oldRec may already have stopped; continue ensuring nextRec runs
+        }
+      }
+
+      // Step 3: Ensure nextRec is actively recording right away (0ms gap)
+      if (nextRec && this.state.isRecording && !this.state.isPrivacyPaused) {
+        if (!nextStartedOverlap) {
+          nextRec.record();
+        }
+        this.recorder = nextRec;
+        this.chunkStartedAt = new Date();
+        this.speechFramesInChunk = 0;
+        this.consecutiveSilenceMs = 0;
+        this.stalledPolls = 0;
+        this.attachPollTimer();
+      } else {
+        this.recorder = null;
+      }
+
+      // Step 4: Hand off oldUri asynchronously to the upload queue
+      if (oldUri) {
+        if (oldHadSpeech) {
+          const durationSec = Math.max(
+            1,
+            (endedAt.getTime() - oldStartedAt.getTime()) / 1000
+          );
+          this.enqueueUpload({
+            uri: oldUri,
+            startedIso: oldStartedAt.toISOString(),
+            endedIso: endedAt.toISOString(),
+            durationSec,
+          });
+        } else {
+          safeDeleteLocalAudio(oldUri);
+          this.emit({
+            skippedSilentCount: this.state.skippedSilentCount + 1,
+            lastStatusText: "端侧 VAD 已过滤静音片段（未上传）",
+          });
+        }
       }
     } catch (err) {
       this.emit({
@@ -628,8 +702,23 @@ export class AllDayRecorderEngine {
   }
 
   private async uploadSingleJob(job: PendingUpload) {
-    this.emit({ lastStatusText: "正在后台上传音频至 Agent 转写分析..." });
     try {
+      // Wait briefly here (in async background queue) for iOS AVAudioRecorder to finish flushing MOOV atom
+      await new Promise((r) => setTimeout(r, 350));
+
+      try {
+        const localFile = new File(job.uri);
+        if (!localFile.exists || (localFile.size ?? 0) < 200) {
+          this.emit({
+            lastStatusText: "录音时间太短（文件为空），已自动忽略",
+          });
+          return;
+        }
+      } catch {
+        // Proceed to upload if size probe fails
+      }
+
+      this.emit({ lastStatusText: "正在后台转写分析这段对话..." });
       let seg: ConversationSegment | null = null;
       let lastErr: Error | null = null;
 

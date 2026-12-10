@@ -2,7 +2,7 @@
   "expo": {
     "name": "EchoDaily",
     "slug": "echo-daily",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
     "icon": "./assets/icon.png",
@@ -14,7 +14,7 @@
     "ios": {
       "supportsTablet": false,
       "bundleIdentifier": "com.echodaily.app",
-      "buildNumber": "4",
+      "buildNumber": "5",
       "infoPlist": {
         "NSMicrophoneUsageDescription": "EchoDaily 需要访问麦克风以在后台持续录制日常对话、语音翻译及夜间睡眠声学监测。",
         "NSLocalNetworkUsageDescription": "EchoDaily 可连接局域网或公网个人后端服务，用于语音分析与记忆对话。",
