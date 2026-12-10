@@ -1,4 +1,4 @@
-import { Platform } from "react-native";
+import { AppState, type AppStateStatus, Platform } from "react-native";
 import {
   AudioModule,
   AudioQuality,
@@ -10,7 +10,7 @@ import {
 } from "expo-audio";
 import { File } from "expo-file-system";
 import { AppSettings, ConversationSegment, DailyReport } from "../types";
-import { generateDailyReport, uploadAudioChunk } from "./api";
+import { checkHealth, generateDailyReport, uploadAudioChunk } from "./api";
 
 /**
  * 16kHz Mono AAC @ 24kbps (~10.8 MB/hour), ideal for all-day voice capture.
@@ -94,10 +94,20 @@ type StateListener = (state: RecorderState) => void;
 type SegmentListener = (seg: ConversationSegment) => void;
 type ReviewListener = (report: DailyReport) => void;
 
+interface PendingUpload {
+  uri: string;
+  startedIso: string;
+  endedIso: string;
+  durationSec: number;
+}
+
 export class AllDayRecorderEngine {
   private recorder: AudioRecorder | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private autoReviewTimer: ReturnType<typeof setInterval> | null = null;
+  private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  private appStateSub: { remove: () => void } | null = null;
+
   private settings: AppSettings;
   private state: RecorderState = {
     isRecording: false,
@@ -118,8 +128,13 @@ export class AllDayRecorderEngine {
   private chunkStartedAt: Date = new Date();
   private speechFramesInChunk = 0;
   private consecutiveSilenceMs = 0;
+  private stalledPolls = 0;
   private isRotating = false;
   private isTransitioning = false;
+
+  // Decoupled background upload queue so network latency NEVER blocks iOS audio capture
+  private uploadQueue: PendingUpload[] = [];
+  private isUploadingQueue = false;
 
   constructor(
     settings: AppSettings,
@@ -162,12 +177,79 @@ export class AllDayRecorderEngine {
       allowsBackgroundRecording: true,
       playsInSilentMode: true,
       shouldPlayInBackground: true,
-      interruptionMode: "doNotMix",
+      // mixWithOthers prevents WeChat/notifications/other audio from killing our session
+      interruptionMode: "mixWithOthers",
     });
+  }
+
+  private warmUpBackend() {
+    // Only needed in cloud mode to wake up Render free-tier container
+    if (this.settings.storageMode === "cloud") {
+      checkHealth(this.settings).catch(() => {});
+    }
+  }
+
+  private startKeepAlive() {
+    this.clearKeepAlive();
+    if (this.settings.storageMode !== "cloud") return;
+    this.warmUpBackend();
+    // Ping every 10 min while recording so Render free tier never sleeps mid-day
+    this.keepAliveTimer = setInterval(() => {
+      if (this.state.isRecording && this.settings.storageMode === "cloud") {
+        this.warmUpBackend();
+      }
+    }, 10 * 60 * 1000);
+  }
+
+  private clearKeepAlive() {
+    if (this.keepAliveTimer) {
+      clearInterval(this.keepAliveTimer);
+      this.keepAliveTimer = null;
+    }
+  }
+
+  private attachAppStateListener() {
+    this.detachAppStateListener();
+    this.appStateSub = AppState.addEventListener(
+      "change",
+      (nextState: AppStateStatus) => {
+        if (
+          nextState === "active" &&
+          this.state.isRecording &&
+          !this.state.isPrivacyPaused &&
+          !this.isRotating &&
+          !this.isTransitioning
+        ) {
+          // Verify recorder is still alive when returning to foreground
+          try {
+            const st = this.recorder?.getStatus();
+            if (!st || !st.isRecording) {
+              this.recoverInterruptedRecorder();
+            }
+          } catch {
+            this.recoverInterruptedRecorder();
+          }
+        }
+      }
+    );
+  }
+
+  private detachAppStateListener() {
+    if (this.appStateSub) {
+      this.appStateSub.remove();
+      this.appStateSub = null;
+    }
   }
 
   async start(): Promise<void> {
     if (this.state.isRecording || this.isTransitioning) return;
+    if (this.settings.storageMode !== "cloud") {
+      if (!this.settings.siliconflowApiKey.trim() || !this.settings.deepseekApiKey.trim()) {
+        throw new Error(
+          "请先点击右上角「设置」填写 SiliconFlow（语音转写）和 DeepSeek（大模型分析）两个 API Key，无需 VPN 即可开始全天候录音。"
+        );
+      }
+    }
     this.isTransitioning = true;
     try {
       await this.configureAudioSession();
@@ -176,11 +258,15 @@ export class AllDayRecorderEngine {
         isPrivacyPaused: false,
         lastStatusText: `全天候录音已开启 · 每 ${this.settings.autoReviewIntervalHours} 小时自动云端复盘`,
       });
+      this.startKeepAlive();
+      this.attachAppStateListener();
       this.scheduleAutoReview();
       await this.startNewChunk();
     } catch (err) {
       this.clearPollTimer();
       this.clearAutoReviewTimer();
+      this.clearKeepAlive();
+      this.detachAppStateListener();
       this.emit({
         isRecording: false,
         isPrivacyPaused: false,
@@ -199,6 +285,8 @@ export class AllDayRecorderEngine {
     try {
       this.clearPollTimer();
       this.clearAutoReviewTimer();
+      this.clearKeepAlive();
+      this.detachAppStateListener();
       this.emit({
         isRecording: false,
         isPrivacyPaused: false,
@@ -209,7 +297,10 @@ export class AllDayRecorderEngine {
         lastStatusText: "正在保存并上传这段对话给 Agent 分析...",
       });
       // Manual stop -> forceUpload=true so user's spoken test clip is NEVER discarded by VAD
-      await this.finalizeCurrentChunk(true, true);
+      const job = await this.stopAndExtractCurrentChunk(true, true);
+      if (job) {
+        this.enqueueUpload(job);
+      }
     } finally {
       this.isTransitioning = false;
     }
@@ -220,6 +311,7 @@ export class AllDayRecorderEngine {
     this.isTransitioning = true;
     try {
       if (this.state.isPrivacyPaused) {
+        await this.configureAudioSession();
         this.emit({
           isPrivacyPaused: false,
           lastStatusText: "已恢复全天候录音",
@@ -234,7 +326,7 @@ export class AllDayRecorderEngine {
           chunkElapsedSec: 0,
           lastStatusText: "隐私暂停中（不采集任何声音）",
         });
-        await this.finalizeCurrentChunk(false, false);
+        await this.stopAndExtractCurrentChunk(false, false);
       }
     } finally {
       this.isTransitioning = false;
@@ -273,11 +365,9 @@ export class AllDayRecorderEngine {
         nextAutoReviewAt: this.formatNextReviewTime(intervalMs),
       });
       try {
-        // 1) Seamlessly flush current chunk to cloud while keeping recording running
         if (!this.state.isPrivacyPaused && !this.isRotating) {
           await this.rotateChunk();
         }
-        // 2) Trigger cloud content review automatically
         const report = await generateDailyReport(this.settings);
         this.emit({
           lastStatusText: `已自动完成定时云端复盘（${new Date().toLocaleTimeString([], {
@@ -298,6 +388,7 @@ export class AllDayRecorderEngine {
     this.chunkStartedAt = new Date();
     this.speechFramesInChunk = 0;
     this.consecutiveSilenceMs = 0;
+    this.stalledPolls = 0;
 
     const platformOpts = buildPlatformRecordingOptions(VOICE_RECORDING_OPTIONS);
     const rec = new AudioModule.AudioRecorder(platformOpts);
@@ -309,7 +400,8 @@ export class AllDayRecorderEngine {
       if (
         !this.recorder ||
         !this.state.isRecording ||
-        this.state.isPrivacyPaused
+        this.state.isPrivacyPaused ||
+        this.isRotating
       ) {
         return;
       }
@@ -317,10 +409,23 @@ export class AllDayRecorderEngine {
       try {
         status = this.recorder.getStatus();
       } catch {
+        this.stalledPolls += 1;
+        if (this.stalledPolls >= 4) {
+          this.recoverInterruptedRecorder();
+        }
         return;
       }
-      if (!status.isRecording) return;
 
+      if (!status.isRecording) {
+        // iOS may pause AVAudioRecorder after a phone call / WeChat voice / Bluetooth switch
+        this.stalledPolls += 1;
+        if (this.stalledPolls >= 4) {
+          this.recoverInterruptedRecorder();
+        }
+        return;
+      }
+
+      this.stalledPolls = 0;
       const db = typeof status.metering === "number" ? status.metering : -160;
       const elapsedSec = Math.floor((status.durationMillis || 0) / 1000);
       const voiceActive = db >= this.settings.vadThresholdDb;
@@ -350,31 +455,86 @@ export class AllDayRecorderEngine {
     }, 500);
   }
 
-  private async rotateChunk(): Promise<void> {
-    if (this.isRotating) return;
+  /**
+   * Auto-recover if iOS interrupted AVAudioSession (phone call, WeChat voice, etc.)
+   */
+  private async recoverInterruptedRecorder(): Promise<void> {
+    if (
+      this.isRotating ||
+      this.isTransitioning ||
+      !this.state.isRecording ||
+      this.state.isPrivacyPaused
+    ) {
+      return;
+    }
     this.isRotating = true;
     try {
       this.clearPollTimer();
-      await this.finalizeCurrentChunk(true, false);
+      this.emit({ lastStatusText: "检测到系统音频中断，正在自动恢复录音..." });
+      const job = await this.stopAndExtractCurrentChunk(true, false);
+      if (job) {
+        this.enqueueUpload(job);
+      }
+      await new Promise((r) => setTimeout(r, 800));
       if (this.state.isRecording && !this.state.isPrivacyPaused) {
+        await this.configureAudioSession();
         await this.startNewChunk();
+        this.emit({ lastStatusText: "已从系统中断自动恢复全天候录音" });
       }
     } catch (err) {
       this.emit({
-        lastStatusText: `切片切换异常（将尝试恢复）: ${(err as Error).message}`,
+        lastStatusText: `等待音频通道释放... (${(err as Error).message.slice(0, 30)})`,
       });
+      // Retry recovery in 3 seconds if still recording (e.g. phone call still active)
+      setTimeout(() => {
+        if (this.state.isRecording && !this.state.isPrivacyPaused) {
+          this.recoverInterruptedRecorder();
+        }
+      }, 3000);
     } finally {
       this.isRotating = false;
     }
   }
 
-  private async finalizeCurrentChunk(
+  /**
+   * Non-blocking chunk rotation:
+   * 1) Stop current recorder and grab file URI (<400ms)
+   * 2) IMMEDIATELY start next recorder so iOS background audio session NEVER drops
+   * 3) Upload previous chunk asynchronously in background queue
+   */
+  private async rotateChunk(): Promise<void> {
+    if (this.isRotating) return;
+    this.isRotating = true;
+    try {
+      this.clearPollTimer();
+      const job = await this.stopAndExtractCurrentChunk(true, false);
+      if (this.state.isRecording && !this.state.isPrivacyPaused) {
+        await this.startNewChunk();
+      }
+      if (job) {
+        this.enqueueUpload(job);
+      }
+    } catch (err) {
+      this.emit({
+        lastStatusText: `切片切换异常（自动恢复中）: ${(err as Error).message}`,
+      });
+      setTimeout(() => {
+        if (this.state.isRecording && !this.state.isPrivacyPaused) {
+          this.recoverInterruptedRecorder();
+        }
+      }, 2000);
+    } finally {
+      this.isRotating = false;
+    }
+  }
+
+  private async stopAndExtractCurrentChunk(
     shouldUploadIfSpeech: boolean,
     forceUpload: boolean
-  ): Promise<void> {
+  ): Promise<PendingUpload | null> {
     const rec = this.recorder;
     this.recorder = null;
-    if (!rec) return;
+    if (!rec) return null;
 
     const endedAt = new Date();
     const hadSpeech = forceUpload || this.speechFramesInChunk >= 2;
@@ -388,7 +548,6 @@ export class AllDayRecorderEngine {
       const preStopStatus = rec.getStatus();
       await rec.stop();
       uri = rec.uri || preStopStatus.url || null;
-      // Release native AVAudioRecorder handle cleanly after stopping
       try {
         (rec as unknown as { release?: () => void }).release?.();
       } catch {
@@ -398,20 +557,20 @@ export class AllDayRecorderEngine {
       this.emit({
         lastStatusText: `停止录音失败: ${(err as Error).message}`,
       });
-      return;
+      return null;
     }
 
     if (!uri) {
       this.emit({
         lastStatusText: "未获取到录音文件，请检查麦克风权限后重试",
       });
-      return;
+      return null;
     }
 
     // Wait briefly for iOS AVAudioRecorder to finish flushing the .m4a MOOV atom to disk
     await new Promise((r) => setTimeout(r, 350));
 
-    // Verify local audio file is non-empty before attempting upload
+    // Verify local audio file is non-empty before queuing upload
     try {
       const localFile = new File(uri);
       if (!localFile.exists || (localFile.size ?? 0) < 200) {
@@ -419,7 +578,7 @@ export class AllDayRecorderEngine {
         this.emit({
           lastStatusText: "录音时间太短（文件为空），已自动忽略",
         });
-        return;
+        return null;
       }
     } catch {
       // Proceed to upload if size probe fails
@@ -433,13 +592,40 @@ export class AllDayRecorderEngine {
           lastStatusText: "端侧 VAD 已过滤静音片段（未上传）",
         });
       }
-      return;
+      return null;
     }
 
-    const startedIso = this.chunkStartedAt.toISOString();
-    const endedIso = endedAt.toISOString();
-    this.emit({ lastStatusText: "正在上传音频至 Agent 转写分析..." });
+    return {
+      uri,
+      startedIso: this.chunkStartedAt.toISOString(),
+      endedIso: endedAt.toISOString(),
+      durationSec,
+    };
+  }
 
+  private enqueueUpload(job: PendingUpload) {
+    this.uploadQueue.push(job);
+    if (!this.isUploadingQueue) {
+      this.processUploadQueue();
+    }
+  }
+
+  private async processUploadQueue() {
+    if (this.isUploadingQueue) return;
+    this.isUploadingQueue = true;
+
+    try {
+      while (this.uploadQueue.length > 0) {
+        const job = this.uploadQueue.shift()!;
+        await this.uploadSingleJob(job);
+      }
+    } finally {
+      this.isUploadingQueue = false;
+    }
+  }
+
+  private async uploadSingleJob(job: PendingUpload) {
+    this.emit({ lastStatusText: "正在后台上传音频至 Agent 转写分析..." });
     try {
       let seg: ConversationSegment | null = null;
       let lastErr: Error | null = null;
@@ -448,16 +634,16 @@ export class AllDayRecorderEngine {
         try {
           if (attempt > 1) {
             this.emit({
-              lastStatusText: `网络波动，正在自动重试上传 (${attempt}/3)...`,
+              lastStatusText: `云端唤醒/网络波动，自动重试 (${attempt}/3)...`,
             });
-            await new Promise((r) => setTimeout(r, 1500 * attempt));
+            await new Promise((r) => setTimeout(r, 2000 * attempt));
           }
           seg = await uploadAudioChunk(
             this.settings,
-            uri,
-            startedIso,
-            endedIso,
-            durationSec
+            job.uri,
+            job.startedIso,
+            job.endedIso,
+            job.durationSec
           );
           lastErr = null;
           break;
@@ -487,7 +673,7 @@ export class AllDayRecorderEngine {
         lastStatusText: `上传失败(已重试3次): ${(err as Error).message}`,
       });
     } finally {
-      safeDeleteLocalAudio(uri);
+      safeDeleteLocalAudio(job.uri);
     }
   }
 }

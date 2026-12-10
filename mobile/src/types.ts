@@ -64,6 +64,13 @@ export interface VoiceprintStatus {
 }
 
 export interface AppSettings {
+  storageMode: "local" | "cloud"; // Default "local" (phone storage + direct domestic AI, no VPN)
+  siliconflowApiKey: string;
+  deepseekApiKey: string;
+  asrBaseUrl: string;
+  asrModel: string;
+  llmBaseUrl: string;
+  llmModel: string;
   apiBaseUrl: string;
   apiToken: string;
   chunkDurationSec: number; // Default 150s (2.5 min)
