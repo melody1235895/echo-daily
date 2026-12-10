@@ -2,9 +2,12 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { File } from "expo-file-system";
 import {
   AppSettings,
+  BookkeepingSummary,
   ChatMessage,
   ConversationSegment,
   DailyReport,
+  ExpenseRecord,
+  PersonProfile,
   SleepSession,
   TodoItem,
   TranslationRecord,
@@ -19,6 +22,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   chunkDurationSec: 150,
   vadThresholdDb: -48,
   autoReviewIntervalHours: 3,
+  monthlyBudget: 3000,
 };
 
 export async function loadSettings(): Promise<AppSettings> {
@@ -403,6 +407,172 @@ export async function clearChatMessages(settings: AppSettings): Promise<void> {
     method: "DELETE",
     headers: buildHeaders(settings),
   });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+}
+
+// --- Bookkeeping / Expense API ---
+
+export async function fetchBookkeepingSummary(
+  settings: AppSettings,
+  monthStr?: string
+): Promise<BookkeepingSummary> {
+  const qs = monthStr ? `?month_str=${encodeURIComponent(monthStr)}` : "";
+  const resp = await fetch(
+    `${cleanUrl(settings.apiBaseUrl)}/api/expenses/summary${qs}`,
+    { headers: buildHeaders(settings) }
+  );
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return resp.json();
+}
+
+export async function createManualExpense(
+  settings: AppSettings,
+  payload: {
+    item: string;
+    amount: number;
+    category: string;
+    merchant?: string;
+    record_type?: "expense" | "income";
+    note?: string;
+  }
+): Promise<ExpenseRecord> {
+  const resp = await fetch(
+    `${cleanUrl(settings.apiBaseUrl)}/api/expenses/manual`,
+    {
+      method: "POST",
+      headers: buildHeaders(settings, { "Content-Type": "application/json" }),
+      body: JSON.stringify(payload),
+    }
+  );
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => "");
+    throw new Error(`记账失败: HTTP ${resp.status} ${detail.slice(0, 80)}`);
+  }
+  return resp.json();
+}
+
+export async function quickExpenseText(
+  settings: AppSettings,
+  text: string
+): Promise<ExpenseRecord[]> {
+  const resp = await fetch(
+    `${cleanUrl(settings.apiBaseUrl)}/api/expenses/quick-text`,
+    {
+      method: "POST",
+      headers: buildHeaders(settings, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ text }),
+    }
+  );
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => "");
+    throw new Error(`智能记账失败: HTTP ${resp.status} ${detail.slice(0, 80)}`);
+  }
+  return resp.json();
+}
+
+export async function quickExpenseAudio(
+  settings: AppSettings,
+  fileUri: string
+): Promise<ExpenseRecord[]> {
+  const form = new FormData();
+  form.append("file", new File(fileUri));
+
+  const resp = await fetch(
+    `${cleanUrl(settings.apiBaseUrl)}/api/expenses/quick-audio`,
+    {
+      method: "POST",
+      headers: buildHeaders(settings),
+      body: form,
+    }
+  );
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => "");
+    throw new Error(`语音记账失败: HTTP ${resp.status} ${detail.slice(0, 80)}`);
+  }
+  return resp.json();
+}
+
+export async function deleteExpense(
+  settings: AppSettings,
+  expenseId: number
+): Promise<void> {
+  const resp = await fetch(
+    `${cleanUrl(settings.apiBaseUrl)}/api/expenses/${expenseId}`,
+    {
+      method: "DELETE",
+      headers: buildHeaders(settings),
+    }
+  );
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+}
+
+// --- People & Relationship Graph (Personal CRM) API ---
+
+export async function fetchPeople(
+  settings: AppSettings
+): Promise<PersonProfile[]> {
+  const resp = await fetch(`${cleanUrl(settings.apiBaseUrl)}/api/people`, {
+    headers: buildHeaders(settings),
+  });
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  return resp.json();
+}
+
+export async function createOrUpdatePerson(
+  settings: AppSettings,
+  payload: {
+    name: string;
+    relation_role: string;
+    facts?: string[];
+    commitments?: string[];
+  }
+): Promise<PersonProfile> {
+  const resp = await fetch(`${cleanUrl(settings.apiBaseUrl)}/api/people`, {
+    method: "POST",
+    headers: buildHeaders(settings, { "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => "");
+    throw new Error(`保存人物失败: HTTP ${resp.status} ${detail.slice(0, 80)}`);
+  }
+  return resp.json();
+}
+
+export async function mergePeopleApi(
+  settings: AppSettings,
+  sourcePersonId: number,
+  targetPersonId: number
+): Promise<PersonProfile> {
+  const resp = await fetch(
+    `${cleanUrl(settings.apiBaseUrl)}/api/people/merge`,
+    {
+      method: "POST",
+      headers: buildHeaders(settings, { "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        source_person_id: sourcePersonId,
+        target_person_id: targetPersonId,
+      }),
+    }
+  );
+  if (!resp.ok) {
+    const detail = await resp.text().catch(() => "");
+    throw new Error(`合并失败: HTTP ${resp.status} ${detail.slice(0, 80)}`);
+  }
+  return resp.json();
+}
+
+export async function deletePersonApi(
+  settings: AppSettings,
+  personId: number
+): Promise<void> {
+  const resp = await fetch(
+    `${cleanUrl(settings.apiBaseUrl)}/api/people/${personId}`,
+    {
+      method: "DELETE",
+      headers: buildHeaders(settings),
+    }
+  );
   if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
 }
 

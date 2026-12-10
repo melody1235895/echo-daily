@@ -9,6 +9,7 @@ import httpx
 from ...config import settings
 from ...schemas import (
     DailyReviewAIResult,
+    ExtractedExpense,
     SegmentAnalysisResult,
     TranslationAIResult,
 )
@@ -51,6 +52,81 @@ def _normalize_priority(val: Any) -> str:
     if s in ("low", "低", "低优", "p3"):
         return "low"
     return "medium"
+
+
+VALID_EXPENSE_CATEGORIES = {
+    "餐饮",
+    "交通",
+    "购物",
+    "日用",
+    "娱乐",
+    "人情",
+    "医疗",
+    "办公",
+    "其他",
+}
+VALID_ROLES = {"客户", "同事", "领导", "合作伙伴", "朋友", "家人"}
+IGNORED_PERSON_NAMES = {"我", "本人", "自己", "对方", "对方1", "对方2", "路人", "未知", "某人", ""}
+
+
+def _sanitize_expenses(raw_expenses: Any) -> list[dict]:
+    clean = []
+    if not isinstance(raw_expenses, list):
+        return clean
+    for e in raw_expenses:
+        if not isinstance(e, dict) or not e.get("item"):
+            continue
+        try:
+            amt = round(float(e.get("amount")), 2)
+        except (TypeError, ValueError):
+            continue
+        if amt <= 0 or amt > 1_000_000:
+            continue
+        cat = str(e.get("category") or "其他").strip()
+        if cat not in VALID_EXPENSE_CATEGORIES:
+            cat = "其他"
+        rec_type = "income" if str(e.get("record_type") or "").lower() in ("income", "收入") else "expense"
+        clean.append(
+            {
+                "item": str(e.get("item"))[:120],
+                "amount": amt,
+                "category": cat,
+                "merchant": str(e.get("merchant") or "")[:60],
+                "record_type": rec_type,
+                "note": str(e.get("note") or "")[:200],
+            }
+        )
+    return clean
+
+
+def _sanitize_people(raw_people: Any) -> list[dict]:
+    clean = []
+    if not isinstance(raw_people, list):
+        return clean
+    for p in raw_people:
+        if not isinstance(p, dict):
+            continue
+        name = str(p.get("name") or "").strip()[:60]
+        if not name or name in IGNORED_PERSON_NAMES:
+            continue
+        role = str(p.get("relation_role") or "朋友").strip()
+        if role not in VALID_ROLES:
+            role = "朋友"
+        facts = p.get("facts")
+        clean_facts = [str(x).strip()[:80] for x in facts if x][:5] if isinstance(facts, list) else []
+        commits = p.get("commitments")
+        clean_commits = [str(x).strip()[:120] for x in commits if x][:5] if isinstance(commits, list) else []
+        clean.append(
+            {
+                "name": name,
+                "relation_role": role,
+                "facts": clean_facts,
+                "commitments": clean_commits,
+                "interaction_summary": str(p.get("interaction_summary") or "")[:250],
+                "interaction_mood": _clamp_float(p.get("interaction_mood"), -1.0, 1.0, 0.0),
+            }
+        )
+    return clean
 
 
 def _sanitize_segment_dict(data: dict) -> dict:
@@ -98,6 +174,8 @@ def _sanitize_segment_dict(data: dict) -> dict:
         "topics": clean_topics[:5],
         "communication_note": str(data.get("communication_note") or ""),
         "todos": clean_todos,
+        "expenses": _sanitize_expenses(data.get("expenses")),
+        "people_mentions": _sanitize_people(data.get("people_mentions")),
     }
 
 
@@ -224,13 +302,17 @@ class DomesticAudioProvider(BaseAudioProvider):
 
         system_prompt = (
             "你是 EchoDaily 个人全天候对话分析 Agent。"
-            "请根据语音转写文本分析说话人（尽量区分'我'和'对方1'）、情绪、发言占比、纪要与待办事项，"
+            "请根据语音转写文本分析说话人（尽量区分'我'和'对方1'）、情绪、发言占比、纪要、待办事项、"
+            "用户本人真实发生的消费记账以及对话中提到的具名人物档案，"
             "严格返回一个 JSON 对象，包含字段："
             "has_meaningful_speech(bool), summary(string), "
             "utterances([{speaker, text, emotion}]), mood_label(string), "
             "mood_score(-1.0到1.0浮点数), my_speaking_ratio(0.0到1.0浮点数), "
             "topics(string数组), communication_note(string), "
-            "todos([{title, owner, due_hint, priority: high|medium|low}])。"
+            "todos([{title, owner, due_hint, priority: high|medium|low}]), "
+            "expenses([{item, amount, category(餐饮|交通|购物|日用|娱乐|人情|医疗|办公|其他), merchant, record_type(expense|income), note}])"
+            "（注意：仅当用户本人明确发生真实个人消费/收支时提取，严禁把工作报价或别人花钱计入！没有就返回空数组[]）, "
+            "people_mentions([{name(具体姓名或称呼，绝不填'我'/'对方'), relation_role(客户|同事|领导|合作伙伴|朋友|家人), facts(偏好/雷区短语数组), commitments(承诺数组), interaction_summary, interaction_mood(-1到1)}])。"
         )
         raw_json = await self._chat_json(
             system_prompt,
@@ -354,3 +436,16 @@ class DomesticAudioProvider(BaseAudioProvider):
                 if attempt < 3:
                     await asyncio.sleep(1.2 * attempt)
         raise RuntimeError(f"AI 对话服务失败: {last_err}")
+
+    async def parse_quick_expense(self, text: str) -> List[ExtractedExpense]:
+        system_prompt = (
+            "你是精准的语音记账助手。请把用户的一句话解析为 1 条或多条消费/收入记录。"
+            "严格返回 JSON 对象：{\"expenses\": [{item, amount(正数), "
+            "category(餐饮|交通|购物|日用|娱乐|人情|医疗|办公|其他), "
+            "merchant, record_type(expense|income), note}]}。"
+            "如果用户没有提到明确金额，返回 {\"expenses\": []}。"
+        )
+        raw_json = await self._chat_json(system_prompt, text)
+        parsed = json.loads(raw_json)
+        clean = _sanitize_expenses(parsed.get("expenses"))
+        return [ExtractedExpense(**e) for e in clean]

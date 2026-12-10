@@ -135,3 +135,34 @@ def test_full_burn_after_reading_and_daily_report_flow():
 
         clear_resp = client.delete("/api/chat/messages")
         assert clear_resp.status_code == 200
+
+        # 10. Bookkeeping (auto-extracted from chunk + quick text + summary + delete)
+        exp_sum = client.get("/api/expenses/summary")
+        assert exp_sum.status_code == 200
+        assert exp_sum.json()["month_expense"] >= 18.0
+
+        quick_exp = client.post(
+            "/api/expenses/quick-text", json={"text": "午饭麻辣烫花了36块"}
+        )
+        assert quick_exp.status_code == 200
+        assert len(quick_exp.json()) >= 1
+        del_exp = client.delete(f"/api/expenses/{quick_exp.json()[0]['id']}")
+        assert del_exp.status_code == 200
+
+        # 11. People CRM (auto-extracted + manual create + merge)
+        ppl_list = client.get("/api/people")
+        assert ppl_list.status_code == 200
+        assert any(p["name"] == "王总" for p in ppl_list.json())
+
+        p2 = client.post(
+            "/api/people",
+            json={"name": "王明", "relation_role": "客户", "facts": ["喜欢乌龙茶"]},
+        )
+        assert p2.status_code == 200
+        wang_zong = [p for p in ppl_list.json() if p["name"] == "王总"][0]
+        merged = client.post(
+            "/api/people/merge",
+            json={"source_person_id": p2.json()["id"], "target_person_id": wang_zong["id"]},
+        )
+        assert merged.status_code == 200
+        assert "喜欢乌龙茶" in merged.json()["facts"]

@@ -4,6 +4,7 @@ from typing import List, Optional
 
 from ...schemas import (
     DailyReviewAIResult,
+    ExtractedExpense,
     SegmentAnalysisResult,
     TranslationAIResult,
 )
@@ -64,3 +65,7 @@ class BaseAudioProvider(ABC):
         user_message: str,
     ) -> str:
         """Multi-turn chat grounded in user's personal recorded conversations."""
+
+    async def parse_quick_expense(self, text: str) -> List[ExtractedExpense]:
+        """Parse a quick spoken/typed expense note like '买咖啡18块' into structured expenses."""
+        return []

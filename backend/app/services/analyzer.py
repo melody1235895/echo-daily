@@ -161,6 +161,30 @@ async def process_audio_chunk(
         db.add(todo)
         created_todos.append(todo)
 
+    # Auto-save extracted expenses & people mentions from daily conversations
+    if analysis.expenses:
+        from .bookkeeping import save_extracted_expenses
+
+        save_extracted_expenses(
+            db=db,
+            items=analysis.expenses,
+            date_str=local_date,
+            segment_id=seg.id,
+            source="auto",
+            mood_context=analysis.mood_label,
+        )
+
+    if analysis.people_mentions:
+        from .people_crm import upsert_people_mentions
+
+        upsert_people_mentions(
+            db=db,
+            mentions=analysis.people_mentions,
+            date_str=local_date,
+            segment_id=seg.id,
+            fallback_summary=analysis.summary,
+        )
+
     db.commit()
     db.refresh(seg)
     for t in created_todos:

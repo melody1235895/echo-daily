@@ -55,6 +55,7 @@ export const SettingsScreen: React.FC<Props> = ({
       0.5,
       Math.min(24, Number(autoReviewHours) || 3)
     ),
+    monthlyBudget: settings.monthlyBudget || 3000,
   });
 
   const handleSave = async () => {

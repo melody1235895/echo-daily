@@ -19,9 +19,9 @@ import { LiquidGlass } from "../components/LiquidGlass";
 
 const STARTER_PROMPTS = [
   "我今天都聊了哪些重点？帮我梳理一下",
-  "我今天答应了哪些待办或承诺？",
+  "我这个月花了多少钱？钱主要花在哪了？",
+  "我最近答应了谁哪些事？有哪些待跟进承诺？",
   "客观评价一下我今天的沟通风格和情绪",
-  "结合我最近的睡眠和对话状态给点建议",
 ];
 
 const DAY_WINDOWS = [
@@ -34,6 +34,8 @@ interface Props {
   settings: AppSettings;
   messages: ChatMessage[];
   segmentCount: number;
+  initialPrompt?: string | null;
+  onConsumeInitialPrompt?: () => void;
   onMessagesChanged: (next: ChatMessage[]) => void;
   onBack: () => void;
 }
@@ -42,6 +44,8 @@ export const ChatScreen: React.FC<Props> = ({
   settings,
   messages,
   segmentCount,
+  initialPrompt,
+  onConsumeInitialPrompt,
   onMessagesChanged,
   onBack,
 }) => {
@@ -49,6 +53,7 @@ export const ChatScreen: React.FC<Props> = ({
   const [days, setDays] = useState(7);
   const [sending, setSending] = useState(false);
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
+  const consumedPromptRef = useRef<string | null>(null);
 
   const uniqueMsgs = Array.from(
     new Map(messages.map((m) => [m.id, m])).values()
@@ -60,7 +65,20 @@ export const ChatScreen: React.FC<Props> = ({
     }, 80);
   }, [uniqueMsgs.length, sending]);
 
-  const handleSend = async (overrideText?: string) => {
+  useEffect(() => {
+    if (
+      initialPrompt &&
+      initialPrompt.trim() &&
+      consumedPromptRef.current !== initialPrompt
+    ) {
+      consumedPromptRef.current = initialPrompt;
+      setDays(30);
+      onConsumeInitialPrompt?.();
+      handleSend(initialPrompt, 30);
+    }
+  }, [initialPrompt]);
+
+  const handleSend = async (overrideText?: string, overrideDays?: number) => {
     const text = (overrideText ?? input).trim();
     if (!text || sending) return;
     setInput("");
@@ -79,7 +97,7 @@ export const ChatScreen: React.FC<Props> = ({
     onMessagesChanged(withOptimistic);
 
     try {
-      const turn = await sendChatMessage(settings, text, days);
+      const turn = await sendChatMessage(settings, text, overrideDays ?? days);
       const cleaned = withOptimistic.filter((m) => m.id !== tempId);
       onMessagesChanged([...cleaned, turn.user_message, turn.assistant_message]);
     } catch (err) {

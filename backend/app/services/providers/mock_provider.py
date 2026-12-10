@@ -3,6 +3,8 @@ from typing import List, Optional
 
 from ...schemas import (
     DailyReviewAIResult,
+    ExtractedExpense,
+    ExtractedPersonMention,
     ExtractedTodo,
     SegmentAnalysisResult,
     TranslationAIResult,
@@ -59,6 +61,26 @@ class MockAudioProvider(BaseAudioProvider):
                     due_hint="周四上午前",
                     priority="medium",
                 ),
+            ],
+            expenses=[
+                ExtractedExpense(
+                    item="瑞幸生椰拿铁",
+                    amount=18.0,
+                    category="餐饮",
+                    merchant="瑞幸咖啡",
+                    record_type="expense",
+                    note="下午提神",
+                )
+            ],
+            people_mentions=[
+                ExtractedPersonMention(
+                    name="王总",
+                    relation_role="客户",
+                    facts=["看重项目交付节点", "偏好简洁报价单"],
+                    commitments=["周四上午和王总做方案复盘"],
+                    interaction_summary="敲定了周四上午的客户方案复盘会",
+                    interaction_mood=0.6,
+                )
             ],
         )
 
@@ -127,3 +149,19 @@ class MockAudioProvider(BaseAudioProvider):
         user_message: str,
     ) -> str:
         return f"[Mock 记忆对话] 已结合你最近的对话记录与待办收到你的问题：「{user_message}」。建议优先完成今天的高优待办。"
+
+    async def parse_quick_expense(self, text: str) -> List[ExtractedExpense]:
+        import re
+
+        m = re.search(r"(\d+(?:\.\d+)?)", text)
+        amt = float(m.group(1)) if m else 25.0
+        return [
+            ExtractedExpense(
+                item=text[:30],
+                amount=amt,
+                category="餐饮",
+                merchant="",
+                record_type="expense",
+                note="Mock 快捷记账",
+            )
+        ]

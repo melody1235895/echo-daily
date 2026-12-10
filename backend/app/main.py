@@ -25,6 +25,8 @@ from .database import (
     ChatMessage,
     ConversationSegment,
     DailyReport,
+    ExpenseRecord,
+    PersonProfile,
     SessionLocal,
     SleepSession,
     TodoItem,
@@ -34,10 +36,17 @@ from .database import (
     init_db,
 )
 from .schemas import (
+    BookkeepingSummaryOut,
     ChatMessageOut,
     ChatSendRequest,
     ChatTurnOut,
     DailyReportOut,
+    ExpenseManualCreate,
+    ExpenseOut,
+    ExpenseQuickTextRequest,
+    PersonCreateOrUpdateRequest,
+    PersonMergeRequest,
+    PersonProfileOut,
     SegmentOut,
     SleepEndRequest,
     SleepEventRequest,
@@ -57,6 +66,12 @@ from .services.analyzer import (
     undo_recent_minutes,
     ws_manager,
 )
+from .services.bookkeeping import (
+    create_manual_expense,
+    get_bookkeeping_summary,
+    quick_expense_from_audio,
+    quick_expense_from_text,
+)
 from .services.daily_report import (
     generate_or_refresh_daily_report,
     serialize_daily_report,
@@ -64,6 +79,11 @@ from .services.daily_report import (
 from .services.memory_chat import (
     send_memory_chat_message,
     serialize_chat_message,
+)
+from .services.people_crm import (
+    create_or_update_person,
+    merge_people,
+    serialize_person,
 )
 from .services.sleep_tracker import (
     end_sleep_session,
@@ -660,6 +680,144 @@ def clear_chat_messages(db: Session = Depends(get_db)):
     deleted = db.query(ChatMessage).delete()
     db.commit()
     return {"cleared": deleted}
+
+
+# --- Smart Bookkeeping / Expenses ---
+
+
+@app.get(
+    "/api/expenses/summary",
+    response_model=BookkeepingSummaryOut,
+    dependencies=[Depends(verify_token)],
+)
+def bookkeeping_summary_endpoint(
+    month_str: Optional[str] = Query(default=None),
+    db: Session = Depends(get_db),
+):
+    return get_bookkeeping_summary(db, month_str=month_str)
+
+
+@app.post(
+    "/api/expenses/manual",
+    response_model=ExpenseOut,
+    dependencies=[Depends(verify_token)],
+)
+def create_expense_manual_endpoint(
+    payload: ExpenseManualCreate, db: Session = Depends(get_db)
+):
+    return create_manual_expense(db, payload)
+
+
+@app.post(
+    "/api/expenses/quick-text",
+    response_model=List[ExpenseOut],
+    dependencies=[Depends(verify_token)],
+)
+async def quick_expense_text_endpoint(
+    payload: ExpenseQuickTextRequest, db: Session = Depends(get_db)
+):
+    try:
+        return await quick_expense_from_text(db, payload.text)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"解析账单失败: {exc}") from exc
+
+
+@app.post(
+    "/api/expenses/quick-audio",
+    dependencies=[Depends(verify_token)],
+)
+async def quick_expense_audio_endpoint(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    ext = Path(file.filename or "expense.m4a").suffix or ".m4a"
+    temp_path = Path(settings.temp_audio_dir) / f"exp_{uuid.uuid4().hex}{ext}"
+    content = await file.read()
+    if not content:
+        raise HTTPException(status_code=400, detail="Empty audio file")
+    temp_path.write_bytes(content)
+
+    try:
+        transcript, created = await quick_expense_from_audio(
+            db, temp_path, file.content_type or "audio/mp4"
+        )
+        return {
+            "transcript": transcript,
+            "records": [r.model_dump(mode="json") for r in created],
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"语音记账失败: {exc}") from exc
+
+
+@app.delete(
+    "/api/expenses/{expense_id}",
+    dependencies=[Depends(verify_token)],
+)
+def delete_expense_endpoint(expense_id: int, db: Session = Depends(get_db)):
+    row = db.query(ExpenseRecord).filter(ExpenseRecord.id == expense_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Expense not found")
+    db.delete(row)
+    db.commit()
+    return {"deleted": True, "id": expense_id}
+
+
+# --- People & Relationship Graph (Personal CRM) ---
+
+
+@app.get(
+    "/api/people",
+    response_model=List[PersonProfileOut],
+    dependencies=[Depends(verify_token)],
+)
+def list_people_endpoint(db: Session = Depends(get_db)):
+    rows = (
+        db.query(PersonProfile)
+        .order_by(
+            PersonProfile.interaction_count.desc(),
+            PersonProfile.last_interaction_at.desc(),
+        )
+        .all()
+    )
+    return [serialize_person(db, r) for r in rows]
+
+
+@app.post(
+    "/api/people",
+    response_model=PersonProfileOut,
+    dependencies=[Depends(verify_token)],
+)
+def create_or_update_person_endpoint(
+    payload: PersonCreateOrUpdateRequest, db: Session = Depends(get_db)
+):
+    return create_or_update_person(db, payload)
+
+
+@app.post(
+    "/api/people/merge",
+    response_model=PersonProfileOut,
+    dependencies=[Depends(verify_token)],
+)
+def merge_people_endpoint(
+    payload: PersonMergeRequest, db: Session = Depends(get_db)
+):
+    try:
+        return merge_people(db, payload.source_person_id, payload.target_person_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete(
+    "/api/people/{person_id}",
+    dependencies=[Depends(verify_token)],
+)
+def delete_person_endpoint(person_id: int, db: Session = Depends(get_db)):
+    row = db.query(PersonProfile).filter(PersonProfile.id == person_id).first()
+    if not row:
+        raise HTTPException(status_code=404, detail="Person not found")
+    db.delete(row)
+    db.commit()
+    return {"deleted": True, "id": person_id}
 
 
 # --- WebSocket for Near-Real-Time Notifications ---

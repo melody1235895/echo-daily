@@ -24,6 +24,40 @@ class ExtractedTodo(BaseModel):
     priority: Literal["high", "medium", "low"] = Field(default="medium")
 
 
+class ExtractedExpense(BaseModel):
+    item: str = Field(description="消费或收入项目，如 '瑞幸咖啡'、'打车到公司'、'午饭外卖'")
+    amount: float = Field(gt=0, description="金额（人民币数字，正数）")
+    category: str = Field(
+        default="餐饮",
+        description="分类之一：餐饮、交通、购物、日用、娱乐、人情、医疗、办公、其他",
+    )
+    merchant: str = Field(default="", description="商家或平台名，无则留空")
+    record_type: Literal["expense", "income"] = Field(default="expense")
+    note: str = Field(default="", description="简短备注，无则留空")
+
+
+class ExtractedPersonMention(BaseModel):
+    name: str = Field(description="对话中明确提到的真实人物姓名或称呼，如 '王总'、'小李'、'妈妈'（不要填'我'、'对方'、'路人'）")
+    relation_role: str = Field(
+        default="朋友",
+        description="关系类型之一：客户、同事、领导、合作伙伴、朋友、家人",
+    )
+    facts: List[str] = Field(
+        default_factory=list,
+        description="新发现的关于此人的偏好、背景或雷区标签（1~3条短语）",
+    )
+    commitments: List[str] = Field(
+        default_factory=list,
+        description="与该人物相关的承诺事项（如 '明天下午发报价给王总'）",
+    )
+    interaction_summary: str = Field(
+        default="", description="本次与该人物相关的 1 句话互动纪要"
+    )
+    interaction_mood: float = Field(
+        default=0.0, ge=-1.0, le=1.0, description="本次互动氛围分值 -1.0 到 1.0"
+    )
+
+
 class SegmentAnalysisResult(BaseModel):
     has_meaningful_speech: bool = Field(
         default=True, description="音频中是否包含有意义的人声对话（纯噪音/自言自语碎片为 False）"
@@ -53,6 +87,14 @@ class SegmentAnalysisResult(BaseModel):
     )
     todos: List[ExtractedTodo] = Field(
         default_factory=list, description="从对话中提取的待办或承诺事项"
+    )
+    expenses: List[ExtractedExpense] = Field(
+        default_factory=list,
+        description="仅当用户本人明确发生真实个人花销/收入时提取（如'买咖啡花了18块'）；严禁把工作项目报价、合同金额或别人花钱误记为消费",
+    )
+    people_mentions: List[ExtractedPersonMention] = Field(
+        default_factory=list,
+        description="对话中明确提到的具名人物及其画像、承诺与互动氛围",
     )
 
 
@@ -237,3 +279,86 @@ class ChatMessageOut(BaseModel):
 class ChatTurnOut(BaseModel):
     user_message: ChatMessageOut
     assistant_message: ChatMessageOut
+
+
+# --- Bookkeeping / Expense Schemas ---
+
+
+class ExpenseOut(BaseModel):
+    id: int
+    segment_id: Optional[int]
+    date_str: str
+    month_str: str
+    item: str
+    amount: float
+    category: str
+    merchant: str
+    record_type: str
+    source: str
+    note: str
+    mood_context: str
+    created_at: datetime
+
+
+class ExpenseManualCreate(BaseModel):
+    item: str = Field(min_length=1, max_length=128)
+    amount: float = Field(gt=0)
+    category: str = Field(default="餐饮")
+    merchant: str = Field(default="")
+    record_type: Literal["expense", "income"] = Field(default="expense")
+    note: str = Field(default="")
+
+
+class ExpenseQuickTextRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+
+
+class CategoryTotal(BaseModel):
+    category: str
+    total: float
+    ratio: float
+
+
+class BookkeepingSummaryOut(BaseModel):
+    month_str: str
+    month_expense: float
+    month_income: float
+    today_expense: float
+    categories: List[CategoryTotal] = []
+    records: List[ExpenseOut] = []
+
+
+# --- People & Relationship Graph (Personal CRM) Schemas ---
+
+
+class PersonInteractionOut(BaseModel):
+    id: int
+    date_str: str
+    summary: str
+    mood_score: float
+    created_at: datetime
+
+
+class PersonProfileOut(BaseModel):
+    id: int
+    name: str
+    relation_role: str
+    facts: List[str] = []
+    commitments: List[str] = []
+    interaction_count: int
+    avg_mood_score: float
+    last_summary: str
+    last_interaction_at: datetime
+    recent_interactions: List[PersonInteractionOut] = []
+
+
+class PersonCreateOrUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    relation_role: str = Field(default="朋友")
+    facts: Optional[List[str]] = None
+    commitments: Optional[List[str]] = None
+
+
+class PersonMergeRequest(BaseModel):
+    source_person_id: int
+    target_person_id: int

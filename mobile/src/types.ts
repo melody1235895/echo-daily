@@ -69,6 +69,7 @@ export interface AppSettings {
   chunkDurationSec: number; // Default 150s (2.5 min)
   vadThresholdDb: number; // Default -48 dBFS
   autoReviewIntervalHours: number; // Default 3 hours
+  monthlyBudget: number; // Default ¥3000, editable anytime
 }
 
 export interface TranslationRecord {
@@ -112,4 +113,56 @@ export interface ChatMessage {
   content: string;
   cited_count: number;
   created_at: string;
+}
+
+export interface ExpenseRecord {
+  id: number;
+  segment_id: number | null;
+  date_str: string;
+  month_str: string;
+  item: string;
+  amount: number;
+  category: string;
+  merchant: string;
+  record_type: "expense" | "income" | string;
+  source: "auto_chunk" | "quick_voice" | "quick_text" | "manual" | string;
+  note: string;
+  mood_context: string;
+  created_at: string;
+}
+
+export interface CategoryTotal {
+  category: string;
+  total: number;
+  ratio: number;
+}
+
+export interface BookkeepingSummary {
+  month_str: string;
+  month_expense: number;
+  month_income: number;
+  today_expense: number;
+  categories: CategoryTotal[];
+  records: ExpenseRecord[];
+}
+
+export interface PersonInteraction {
+  id: number;
+  date_str: string;
+  summary: string;
+  mood_score: number;
+  created_at: string;
+}
+
+export interface PersonProfile {
+  id: number;
+  name: string;
+  relation_role: string;
+  facts: string[];
+  commitments: string[];
+  interaction_count: number;
+  avg_mood_score: number;
+  last_summary: string;
+  last_interaction_at: string;
+  recent_interactions: PersonInteraction[];
 }

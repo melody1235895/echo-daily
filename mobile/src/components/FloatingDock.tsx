@@ -8,6 +8,8 @@ import { LiquidGlass } from "./LiquidGlass";
 export type TabKey =
   | "record"
   | "timeline"
+  | "bookkeeping"
+  | "people"
   | "translate"
   | "sleep"
   | "insights"
@@ -31,16 +33,16 @@ const TABS: TabDef[] = [
     activeIcon: "chatbubbles",
   },
   {
-    key: "translate",
-    label: "翻译",
-    icon: "language-outline",
-    activeIcon: "language",
+    key: "bookkeeping",
+    label: "记账",
+    icon: "wallet-outline",
+    activeIcon: "wallet",
   },
   {
-    key: "sleep",
-    label: "睡眠",
-    icon: "moon-outline",
-    activeIcon: "moon",
+    key: "people",
+    label: "人物",
+    icon: "people-outline",
+    activeIcon: "people",
   },
   {
     key: "insights",

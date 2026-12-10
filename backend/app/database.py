@@ -134,6 +134,65 @@ class ChatMessage(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
 
 
+class ExpenseRecord(Base):
+    __tablename__ = "expense_records"
+
+    id = Column(Integer, primary_key=True, index=True)
+    segment_id = Column(
+        Integer,
+        ForeignKey("conversation_segments.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    date_str = Column(String(10), index=True, nullable=False)  # YYYY-MM-DD
+    month_str = Column(String(7), index=True, nullable=False)  # YYYY-MM
+    item = Column(String(128), nullable=False)
+    amount = Column(Float, nullable=False)
+    category = Column(String(32), default="餐饮", nullable=False)
+    merchant = Column(String(64), default="", nullable=False)
+    record_type = Column(String(16), default="expense", nullable=False)  # expense|income
+    source = Column(String(16), default="auto", nullable=False)  # auto|voice|manual
+    note = Column(Text, default="", nullable=False)
+    mood_context = Column(String(32), default="", nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
+
+
+class PersonProfile(Base):
+    __tablename__ = "person_profiles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(64), unique=True, index=True, nullable=False)
+    relation_role = Column(String(32), default="朋友", nullable=False)  # 客户|同事|领导|朋友|家人|合作伙伴
+    facts_json = Column(Text, default="[]", nullable=False)  # 偏好、雷区、背景标签
+    commitments_json = Column(Text, default="[]", nullable=False)  # [{text, owner, done}]
+    interaction_count = Column(Integer, default=1, nullable=False)
+    avg_mood_score = Column(Float, default=0.0, nullable=False)
+    last_summary = Column(Text, default="", nullable=False)
+    last_interaction_at = Column(DateTime(timezone=True), default=utcnow, index=True)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+
+class PersonInteraction(Base):
+    __tablename__ = "person_interactions"
+
+    id = Column(Integer, primary_key=True, index=True)
+    person_id = Column(
+        Integer,
+        ForeignKey("person_profiles.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    segment_id = Column(
+        Integer,
+        ForeignKey("conversation_segments.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    date_str = Column(String(10), index=True, nullable=False)
+    summary = Column(Text, nullable=False)
+    mood_score = Column(Float, default=0.0, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow, index=True)
+
+
 _db_url = settings.database_url
 if _db_url.startswith("postgres://"):
     _db_url = _db_url.replace("postgres://", "postgresql://", 1)

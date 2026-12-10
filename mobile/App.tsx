@@ -5,9 +5,11 @@ import { StatusBar } from "expo-status-bar";
 import { colors } from "./src/theme";
 import {
   AppSettings,
+  BookkeepingSummary,
   ChatMessage,
   ConversationSegment,
   DailyReport,
+  PersonProfile,
   SleepSession,
   TodoItem,
   TranslationRecord,
@@ -16,14 +18,17 @@ import {
 import {
   connectRealtimeSocket,
   DEFAULT_SETTINGS,
+  fetchBookkeepingSummary,
   fetchChatMessages,
   fetchDailyReport,
+  fetchPeople,
   fetchSegments,
   fetchSleepSessions,
   fetchTodos,
   fetchTranslations,
   fetchVoiceprintStatus,
   loadSettings,
+  saveSettings,
   toggleTodoCompleted,
 } from "./src/services/api";
 import {
@@ -38,6 +43,8 @@ import { TimelineScreen } from "./src/screens/TimelineScreen";
 import { TodosScreen } from "./src/screens/TodosScreen";
 import { TranslateScreen } from "./src/screens/TranslateScreen";
 import { SleepScreen } from "./src/screens/SleepScreen";
+import { BookkeepingScreen } from "./src/screens/BookkeepingScreen";
+import { PeopleScreen } from "./src/screens/PeopleScreen";
 import { InsightsScreen } from "./src/screens/InsightsScreen";
 import { ChatScreen } from "./src/screens/ChatScreen";
 import { SettingsScreen } from "./src/screens/SettingsScreen";
@@ -66,6 +73,10 @@ export default function App() {
   const [translations, setTranslations] = useState<TranslationRecord[]>([]);
   const [sleepSessions, setSleepSessions] = useState<SleepSession[]>([]);
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+  const [bookkeepingSummary, setBookkeepingSummary] =
+    useState<BookkeepingSummary | null>(null);
+  const [people, setPeople] = useState<PersonProfile[]>([]);
+  const [chatInitialPrompt, setChatInitialPrompt] = useState<string | null>(null);
   const [report, setReport] = useState<DailyReport | null>(null);
   const [voiceprint, setVoiceprint] = useState<VoiceprintStatus | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -85,12 +96,25 @@ export default function App() {
   const engineRef = useRef<AllDayRecorderEngine | null>(null);
   const notifiedSegIdsRef = useRef<Set<number>>(new Set());
 
+  const settingsRef = useRef<AppSettings>(DEFAULT_SETTINGS);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
   const ingestSegment = useCallback(
     (seg: ConversationSegment, shouldNotify: boolean) => {
       setSegments((prev) => mergeById([seg], prev));
       if (seg.todos && seg.todos.length > 0) {
         setTodos((prev) => mergeById(seg.todos, prev));
       }
+      // Refresh bookkeeping & people CRM in background when a new segment lands
+      fetchBookkeepingSummary(settingsRef.current)
+        .then((bk) => setBookkeepingSummary(bk))
+        .catch(() => {});
+      fetchPeople(settingsRef.current)
+        .then((ppl) => setPeople(mergeById(ppl, [])))
+        .catch(() => {});
+
       if (shouldNotify && !notifiedSegIdsRef.current.has(seg.id)) {
         notifiedSegIdsRef.current.add(seg.id);
         notifySegmentAnalyzed(seg).catch(() => {});
@@ -112,7 +136,7 @@ export default function App() {
   const refreshAll = useCallback(async (cfg: AppSettings) => {
     setRefreshing(true);
     try {
-      const [segs, td, rep, vp, trs, slps, chats] = await Promise.all([
+      const [segs, td, rep, vp, trs, slps, chats, bk, ppl] = await Promise.all([
         fetchSegments(cfg).catch(() => []),
         fetchTodos(cfg).catch(() => []),
         fetchDailyReport(cfg).catch(() => null),
@@ -120,6 +144,8 @@ export default function App() {
         fetchTranslations(cfg).catch(() => []),
         fetchSleepSessions(cfg).catch(() => []),
         fetchChatMessages(cfg).catch(() => []),
+        fetchBookkeepingSummary(cfg).catch(() => null),
+        fetchPeople(cfg).catch(() => []),
       ]);
       setSegments(mergeById(segs, []));
       setTodos(mergeById(td, []));
@@ -128,6 +154,8 @@ export default function App() {
       setTranslations(mergeById(trs, []));
       setSleepSessions(mergeById(slps, []));
       setChatMessages(chats);
+      setBookkeepingSummary(bk);
+      setPeople(mergeById(ppl, []));
     } finally {
       setRefreshing(false);
     }
@@ -204,6 +232,18 @@ export default function App() {
         prev.map((t) => (t.id === todo.id ? { ...t, completed: !nextDone } : t))
       );
     }
+  };
+
+  const handleUpdateBudget = async (monthlyBudget: number) => {
+    const next = { ...settings, monthlyBudget };
+    setSettings(next);
+    await saveSettings(next);
+  };
+
+  const handleAskDeepSeekAboutPerson = (person: PersonProfile) => {
+    const prompt = `我马上要见「${person.name}」（${person.relation_role}），请结合我之前和 TA 的对话记忆、已知事实和待跟进承诺，帮我总结见面前需要注意的要点和开场话题。`;
+    setChatInitialPrompt(prompt);
+    navigateTo("chat");
   };
 
   const pendingTodoCount = todos.filter((t) => !t.completed).length;
@@ -284,6 +324,30 @@ export default function App() {
               onOpenSettings={() => setTab("settings")}
             />
           )}
+          {tab === "bookkeeping" && (
+            <BookkeepingScreen
+              settings={settings}
+              summary={bookkeepingSummary}
+              refreshing={refreshing}
+              isDaytimeRecording={recorderState.isRecording}
+              voiceprintEnrolled={Boolean(voiceprint?.enrolled)}
+              onRefresh={() => refreshAll(settings)}
+              onUpdateBudget={handleUpdateBudget}
+              onStopDaytimeRecording={() => engineRef.current!.stop()}
+              onOpenSettings={() => setTab("settings")}
+            />
+          )}
+          {tab === "people" && (
+            <PeopleScreen
+              settings={settings}
+              people={people}
+              refreshing={refreshing}
+              voiceprintEnrolled={Boolean(voiceprint?.enrolled)}
+              onRefresh={() => refreshAll(settings)}
+              onAskDeepSeekAboutPerson={handleAskDeepSeekAboutPerson}
+              onOpenSettings={() => setTab("settings")}
+            />
+          )}
           {tab === "insights" && (
             <InsightsScreen
               settings={settings}
@@ -301,6 +365,8 @@ export default function App() {
               settings={settings}
               messages={chatMessages}
               segmentCount={segments.length}
+              initialPrompt={chatInitialPrompt}
+              onConsumeInitialPrompt={() => setChatInitialPrompt(null)}
               onMessagesChanged={setChatMessages}
               onBack={() => setTab(prevTab)}
             />

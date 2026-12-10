@@ -7,6 +7,8 @@ from ..database import (
     ChatMessage,
     ConversationSegment,
     DailyReport,
+    ExpenseRecord,
+    PersonProfile,
     SleepSession,
     TodoItem,
 )
@@ -48,6 +50,20 @@ def _build_memory_context(db: Session, days: int = 7) -> tuple[str, int]:
         .filter(SleepSession.status == "completed")
         .order_by(SleepSession.id.desc())
         .first()
+    )
+    month_str = datetime.now().astimezone().strftime("%Y-%m")
+    recent_expenses = (
+        db.query(ExpenseRecord)
+        .filter(ExpenseRecord.month_str == month_str)
+        .order_by(ExpenseRecord.id.desc())
+        .limit(25)
+        .all()
+    )
+    people = (
+        db.query(PersonProfile)
+        .order_by(PersonProfile.interaction_count.desc(), PersonProfile.last_interaction_at.desc())
+        .limit(15)
+        .all()
     )
 
     lines: list[str] = [
@@ -92,6 +108,26 @@ def _build_memory_context(db: Session, days: int = 7) -> tuple[str, int]:
             f"时长 {round(latest_sleep.duration_minutes / 60, 1)} 小时，评分 {latest_sleep.sleep_score} 分，"
             f"鼾声 {latest_sleep.snore_count} 次，梦话 {latest_sleep.sleep_talk_count} 次。{latest_sleep.ai_summary}"
         )
+
+    if recent_expenses:
+        total_out = sum(e.amount for e in recent_expenses if e.record_type == "expense")
+        lines.append(f"\n【本月消费账单 ({month_str}，共 {len(recent_expenses)} 笔，累计支出 ¥{total_out:.2f})】")
+        for e in recent_expenses[:15]:
+            sign = "+" if e.record_type == "income" else "-"
+            mood_tag = f" [当时情绪:{e.mood_context}]" if e.mood_context else ""
+            lines.append(f"- [{e.date_str}] {e.category} · {e.item} {sign}¥{e.amount:.2f}{mood_tag}")
+
+    if people:
+        lines.append("\n【人物关系图谱档案】")
+        for p in people:
+            facts = "、".join(json.loads(p.facts_json or "[]")[:4])
+            commits = "；".join(json.loads(p.commitments_json or "[]")[:3])
+            lines.append(
+                f"- {p.name}（{p.relation_role}，互动 {p.interaction_count} 次，平均氛围 {p.avg_mood_score:+.2f}）"
+                + (f" | 画像：{facts}" if facts else "")
+                + (f" | 承诺：{commits}" if commits else "")
+                + (f" | 最近互动：{p.last_summary}" if p.last_summary else "")
+            )
 
     return "\n".join(lines), len(segments)
 
