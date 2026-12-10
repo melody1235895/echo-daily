@@ -91,6 +91,7 @@ export default function App() {
     skippedSilentCount: 0,
     lastStatusText: "待机中",
     nextAutoReviewAt: null,
+    logs: [],
   });
 
   const engineRef = useRef<AllDayRecorderEngine | null>(null);

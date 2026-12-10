@@ -57,6 +57,7 @@ export const RecordScreen: React.FC<Props> = ({
   const [enrolling, setEnrolling] = useState(false);
   const [enrollCountdown, setEnrollCountdown] = useState(0);
   const [undoLoading, setUndoLoading] = useState(false);
+  const [showLogs, setShowLogs] = useState(false);
 
   const normalizedLevel = Math.max(
     0,
@@ -351,9 +352,40 @@ export const RecordScreen: React.FC<Props> = ({
 
       <Text style={styles.footerNote}>
         {recorderState.nextAutoReviewAt
-          ? `自动云端复盘已开启（每 ${settings.autoReviewIntervalHours}h，下次 ${recorderState.nextAutoReviewAt}，无需手动停止）`
-          : `每 ${settings.autoReviewIntervalHours} 小时自动云端复盘 · 已分析 ${recorderState.uploadedCount} 段 · 原始音频阅后即焚`}
+          ? `自动复盘已开启（每 ${settings.autoReviewIntervalHours}h，下次 ${recorderState.nextAutoReviewAt}，支持锁屏后台持续采集）`
+          : `每 ${settings.autoReviewIntervalHours} 小时自动复盘 · 已分析 ${recorderState.uploadedCount} 段 · 原始音频阅后即焚`}
       </Text>
+
+      <TouchableOpacity
+        activeOpacity={0.75}
+        onPress={() => setShowLogs((v) => !v)}
+        style={styles.logToggleBtn}
+      >
+        <Ionicons
+          name="terminal-outline"
+          size={14}
+          color={colors.textMuted}
+        />
+        <Text style={styles.logToggleText}>
+          {showLogs
+            ? "收起录音引擎运行日志"
+            : `查看录音引擎运行日志 (${recorderState.logs.length})`}
+        </Text>
+      </TouchableOpacity>
+
+      {showLogs && (
+        <View style={styles.logBox}>
+          {recorderState.logs.length === 0 ? (
+            <Text style={styles.logLine}>暂无运行日志，开启录音后实时记录。</Text>
+          ) : (
+            recorderState.logs.map((line, idx) => (
+              <Text key={idx} style={styles.logLine}>
+                {line}
+              </Text>
+            ))
+          )}
+        </View>
+      )}
     </ScrollView>
   );
 };
@@ -461,5 +493,33 @@ const styles = StyleSheet.create({
     color: colors.textLight,
     textAlign: "center",
     marginTop: 16,
+  },
+  logToggleBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 5,
+    marginTop: 12,
+    paddingVertical: 6,
+  },
+  logToggleText: {
+    fontSize: 12,
+    color: colors.textMuted,
+    fontWeight: "500",
+  },
+  logBox: {
+    marginHorizontal: 20,
+    marginTop: 8,
+    padding: 12,
+    borderRadius: 16,
+    backgroundColor: colors.bgSubtle,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    gap: 4,
+  },
+  logLine: {
+    fontSize: 11,
+    color: colors.textMuted,
+    lineHeight: 17,
   },
 });
