@@ -61,7 +61,7 @@ export const RecordScreen: React.FC<Props> = ({
 
   const normalizedLevel = Math.max(
     0,
-    Math.min(1, (recorderState.meteringDb + 60) / 55)
+    Math.min(1, (recorderState.meteringDb + 75) / 65)
   );
   const isLive = recorderState.isRecording && !recorderState.isPrivacyPaused;
 
@@ -135,9 +135,16 @@ export const RecordScreen: React.FC<Props> = ({
         setEnrollCountdown(i);
       }
 
+      const pre = rec.getStatus();
       await rec.stop();
-      const uri = rec.uri;
+      const uri = rec.uri || pre.url || null;
+      try {
+        (rec as unknown as { release?: () => void }).release?.();
+      } catch {
+        // ignore
+      }
       if (!uri) throw new Error("录音文件为空");
+      await new Promise((r) => setTimeout(r, 320));
 
       const status = await uploadVoiceprint(settings, uri, 15);
       safeDeleteLocalAudio(uri);

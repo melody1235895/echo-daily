@@ -71,7 +71,7 @@ export const TimelineScreen: React.FC<Props> = ({
       </View>
 
       <Text style={styles.subtitle}>
-        今日共 {segments.length} 段有效对话 · 原始音频均已阅后即焚
+        共 {segments.length} 段有效对话（按时间倒序保存）· 原始音频均已阅后即焚
       </Text>
 
       {segments.length === 0 ? (
@@ -86,10 +86,21 @@ export const TimelineScreen: React.FC<Props> = ({
       ) : (
         segments.map((seg) => {
           const isOpen = expandedId === seg.id;
-          const timeLabel = new Date(seg.started_at).toLocaleTimeString([], {
+          const startedDt = new Date(seg.started_at);
+          const nowDt = new Date();
+          const isToday =
+            startedDt.getFullYear() === nowDt.getFullYear() &&
+            startedDt.getMonth() === nowDt.getMonth() &&
+            startedDt.getDate() === nowDt.getDate();
+          const hhmm = startedDt.toLocaleTimeString([], {
             hour: "2-digit",
             minute: "2-digit",
           });
+          const timeLabel = isToday
+            ? hhmm
+            : `${String(startedDt.getMonth() + 1).padStart(2, "0")}-${String(
+                startedDt.getDate()
+              ).padStart(2, "0")} ${hhmm}`;
           const durSec = Math.max(1, Math.round(seg.duration_sec || 0));
           const durLabel =
             durSec >= 60

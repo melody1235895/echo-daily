@@ -99,7 +99,7 @@ interface PendingUpload {
   durationSec: number;
 }
 
-function computeRmsDbFromInt16(buffer: ArrayBuffer): number {
+export function computeRmsDbFromInt16(buffer: ArrayBuffer): number {
   if (!buffer || buffer.byteLength < 2) return -100;
   const samples = new Int16Array(buffer);
   let sumSq = 0;
@@ -133,6 +133,7 @@ export class AllDayRecorderEngine {
   private statusSub: { remove: () => void } | null = null;
   private autoReviewTimer: ReturnType<typeof setInterval> | null = null;
   private keepAliveTimer: ReturnType<typeof setInterval> | null = null;
+  private watchdogTimer: ReturnType<typeof setInterval> | null = null;
   private appStateSub: { remove: () => void } | null = null;
 
   private settings: AppSettings;
@@ -245,6 +246,32 @@ export class AllDayRecorderEngine {
     }
   }
 
+  private startWatchdog() {
+    this.clearWatchdog();
+    // Detect silent AVAudioEngine stall after phone calls / Siri (where stream.isStreaming can stay stale-true)
+    this.watchdogTimer = setInterval(() => {
+      if (
+        !this.state.isRecording ||
+        this.state.isPrivacyPaused ||
+        this.isRotating ||
+        this.isTransitioning
+      ) {
+        return;
+      }
+      if (this.lastBufferAtMs > 0 && Date.now() - this.lastBufferAtMs > 6000) {
+        this.addLog("看门狗检测到音频流停滞 >6s，正在自动重建引擎...");
+        this.recoverStream();
+      }
+    }, 5000);
+  }
+
+  private clearWatchdog() {
+    if (this.watchdogTimer) {
+      clearInterval(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
   private attachAppStateListener() {
     this.detachAppStateListener();
     this.appStateSub = AppState.addEventListener(
@@ -254,11 +281,13 @@ export class AllDayRecorderEngine {
         if (nextState === "background") {
           this.addLog("已切入后台/锁屏（AVAudioEngine 持续采集中）");
         } else if (nextState === "active") {
-          const alive = Boolean(this.stream?.isStreaming);
+          const recentlyActive =
+            this.lastBufferAtMs > 0 && Date.now() - this.lastBufferAtMs < 3500;
+          const alive = Boolean(this.stream?.isStreaming) && recentlyActive;
           this.addLog(
             alive
               ? "回到前台：原生录音引擎持续运行正常"
-              : "回到前台：检测到系统曾中断引擎，自动重启..."
+              : "回到前台：检测到系统曾中断音频流，自动重启..."
           );
           if (
             !alive &&
@@ -513,12 +542,14 @@ export class AllDayRecorderEngine {
         lastStatusText: `持续流录音已开启（支持锁屏后台）· 每 ${this.settings.autoReviewIntervalHours}h 自动复盘`,
       });
       this.startKeepAlive();
+      this.startWatchdog();
       this.attachAppStateListener();
       this.scheduleAutoReview();
       await this.startContinuousStream();
     } catch (err) {
       this.clearAutoReviewTimer();
       this.clearKeepAlive();
+      this.clearWatchdog();
       this.detachAppStateListener();
       this.detachStreamListeners();
       this.addLog(`启动失败: ${(err as Error).message}`);
@@ -540,6 +571,7 @@ export class AllDayRecorderEngine {
     try {
       this.clearAutoReviewTimer();
       this.clearKeepAlive();
+      this.clearWatchdog();
       this.detachAppStateListener();
 
       const startedIso = this.chunkStartedAt.toISOString();

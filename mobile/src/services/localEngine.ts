@@ -180,7 +180,8 @@ export async function localUploadAudioChunk(
   durationSec: number
 ): Promise<ConversationSegment | null> {
   const transcript = await transcribeAudioDirect(settings, fileUri);
-  if (!transcript || transcript.length < 2) {
+  const meaningfulChars = transcript.replace(/[\s.,!?。，！？、\-~]+/g, "");
+  if (!meaningfulChars || meaningfulChars.length < 2) {
     return null;
   }
 
@@ -365,8 +366,11 @@ export async function localFetchSegments(
   dateStr?: string
 ): Promise<ConversationSegment[]> {
   const db = await loadLocalDb();
-  const target = dateStr || todayDateStr();
-  return db.segments.filter((s) => s.date_str === target);
+  if (dateStr) {
+    return db.segments.filter((s) => s.date_str === dateStr);
+  }
+  // Return latest 100 conversations across all days so past days never vanish after midnight
+  return db.segments.slice(0, 100);
 }
 
 export async function localFetchTodos(dateStr?: string): Promise<TodoItem[]> {

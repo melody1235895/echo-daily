@@ -39,7 +39,9 @@ const CATEGORIES = [
   "购物",
   "日用",
   "娱乐",
+  "人情",
   "医疗",
+  "办公",
   "居住",
   "其他",
 ];
@@ -53,7 +55,9 @@ const CATEGORY_META: Record<
   购物: { icon: "bag-handle-outline", color: "#AF52DE", bg: "rgba(175,82,222,0.12)" },
   日用: { icon: "cart-outline", color: "#34C759", bg: "rgba(52,199,89,0.12)" },
   娱乐: { icon: "game-controller-outline", color: "#FF2D55", bg: "rgba(255,45,85,0.12)" },
+  人情: { icon: "gift-outline", color: "#EC4899", bg: "rgba(236,72,153,0.12)" },
   医疗: { icon: "medkit-outline", color: "#FF3B30", bg: "rgba(255,59,48,0.12)" },
+  办公: { icon: "briefcase-outline", color: "#0EA5E9", bg: "rgba(14,165,233,0.12)" },
   居住: { icon: "home-outline", color: "#5856D6", bg: "rgba(88,86,214,0.12)" },
   其他: { icon: "pricetag-outline", color: "#6B7280", bg: "rgba(107,114,128,0.12)" },
 };
@@ -170,9 +174,16 @@ export const BookkeepingScreen: React.FC<Props> = ({
         const rec = voiceRecRef.current;
         voiceRecRef.current = null;
         if (!rec) return;
+        const pre = rec.getStatus();
         await rec.stop();
-        const uri = rec.uri;
+        const uri = rec.uri || pre.url || null;
+        try {
+          (rec as unknown as { release?: () => void }).release?.();
+        } catch {
+          // ignore
+        }
         if (!uri) throw new Error("未采集到语音文件");
+        await new Promise((r) => setTimeout(r, 320));
         try {
           const created = await quickExpenseAudio(settings, uri);
           if (created.length === 0) {
