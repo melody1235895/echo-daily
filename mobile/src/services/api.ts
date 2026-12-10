@@ -14,7 +14,7 @@ import {
 const SETTINGS_KEY = "@echo_daily_settings_v1";
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  apiBaseUrl: "http://192.168.1.191:8000",
+  apiBaseUrl: "https://echodaily-backend.onrender.com",
   apiToken: "",
   chunkDurationSec: 150,
   vadThresholdDb: -48,
