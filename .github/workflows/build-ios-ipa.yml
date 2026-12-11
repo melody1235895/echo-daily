@@ -35,8 +35,10 @@ jobs:
       - name: Install JS dependencies
         run: npm install --legacy-peer-deps
 
-      - name: Patch ExpoModulesJSI for Xcode 26.3 Swift 6 concurrency
-        run: python3 scripts/patch-ios-xcode26.py
+      - name: Patch ExpoModulesJSI and native Voice-Memos recorder for Xcode 26.3
+        run: |
+          python3 scripts/patch-ios-xcode26.py
+          python3 scripts/patch-ios-native-recorder.py
 
       - name: TypeScript Verification
         run: npm run typecheck

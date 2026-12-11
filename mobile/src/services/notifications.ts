@@ -57,3 +57,16 @@ export async function notifyDailyReportUpdated(
     trigger: null,
   });
 }
+
+export async function notifyRecordingInterrupted(reason?: string): Promise<void> {
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: "EchoDaily · 录音已中断",
+      body: reason
+        ? `系统中断了后台录音（${reason.slice(0, 40)}），点此立即续录。`
+        : "点此打开 EchoDaily 自动保存已录内容并继续录制。",
+      sound: true,
+    },
+    trigger: null,
+  });
+}

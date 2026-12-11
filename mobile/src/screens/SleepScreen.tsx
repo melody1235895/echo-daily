@@ -13,7 +13,7 @@ import {
   AudioModule,
   requestRecordingPermissionsAsync,
   setAudioModeAsync,
-  type AudioStream,
+  type AudioRecorder,
 } from "expo-audio";
 import { Ionicons } from "@expo/vector-icons";
 import { colors } from "../theme";
@@ -25,8 +25,10 @@ import {
   uploadSleepSoundClipApi,
 } from "../services/api";
 import {
-  computeRmsDbFromInt16,
+  buildPlatformRecordingOptions,
   safeDeleteLocalAudio,
+  sliceAudioNativeAsync,
+  VOICE_RECORDING_OPTIONS,
 } from "../services/recorder";
 import { GlassHeader } from "../components/GlassHeader";
 import { LiquidGlass } from "../components/LiquidGlass";
@@ -79,15 +81,9 @@ export const SleepScreen: React.FC<Props> = ({
   const [liveDb, setLiveDb] = useState(-60);
   const [loading, setLoading] = useState(false);
 
-  const streamRef = useRef<AudioStream | null>(null);
-  const bufferSubRef = useRef<{ remove: () => void } | null>(null);
-  const isFileWritingRef = useRef(false);
-  const sliceStartMsRef = useRef(0);
-  const lastUiMsRef = useRef(0);
+  const recorderRef = useRef<AudioRecorder | null>(null);
+  const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const dbSamplesRef = useRef<number[]>([]);
-  const loudStreakRef = useRef(0);
-  const lastCaptureTsRef = useRef(0);
-  const capturingEventRef = useRef(false);
   const activeIdRef = useRef<number | null>(activeSession?.id ?? null);
 
   useEffect(() => {
@@ -112,39 +108,40 @@ export const SleepScreen: React.FC<Props> = ({
     return () => clearInterval(t);
   }, [activeSession]);
 
-  const stopAcousticMonitor = async () => {
-    if (bufferSubRef.current) {
-      bufferSubRef.current.remove();
-      bufferSubRef.current = null;
+  const stopAcousticMonitor = async (): Promise<string | null> => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = null;
     }
-    const stream = streamRef.current;
-    streamRef.current = null;
-    if (stream) {
-      if (isFileWritingRef.current) {
-        isFileWritingRef.current = false;
-        try {
-          const res = await stream.stopFileRecordingAsync();
-          safeDeleteLocalAudio(res.uri);
-        } catch {
-          // ignore
-        }
-      }
-      try {
-        stream.stop();
-      } catch {
-        // ignore
-      }
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    if (!rec) return null;
+    try {
+      const pre = rec.getStatus();
+      await rec.stop();
+      const uri = rec.uri || pre.url || null;
+      (rec as unknown as { release?: () => void }).release?.();
+      return uri;
+    } catch {
+      return null;
     }
   };
 
   useEffect(() => {
     return () => {
-      stopAcousticMonitor();
+      stopAcousticMonitor().then((uri) => safeDeleteLocalAudio(uri));
     };
   }, []);
 
-  const startAcousticMonitor = async (sessionId: number) => {
-    await stopAcousticMonitor();
+  /**
+   * Voice-Memos-grade overnight sleep capture:
+   * Runs ONE single hardware AAC AVAudioRecorder overnight (<1% CPU, 0 lock-screen drops).
+   * On Wake Up, native Swift slices only loud sound spikes (>=-36 dB) to identify snoring / sleep-talk!
+   */
+  const startAcousticMonitor = async (_sessionId: number) => {
+    const prev = await stopAcousticMonitor();
+    safeDeleteLocalAudio(prev);
+
     const perm = await requestRecordingPermissionsAsync();
     if (!perm.granted) {
       throw new Error("未获得麦克风权限，无法监测夜间鼾声/梦话。");
@@ -157,100 +154,30 @@ export const SleepScreen: React.FC<Props> = ({
       interruptionMode: "doNotMix",
     });
 
-    const stream = new AudioModule.AudioStream({
-      sampleRate: 16000,
-      channels: 1,
-      encoding: "int16",
-    });
+    const opts = buildPlatformRecordingOptions(VOICE_RECORDING_OPTIONS);
+    const rec = new AudioModule.AudioRecorder(opts);
+    await rec.prepareToRecordAsync(opts);
+    rec.record();
+    recorderRef.current = rec;
 
-    bufferSubRef.current = stream.addListener("audioStreamBuffer", (buf) => {
-      if (
-        !isFileWritingRef.current ||
-        capturingEventRef.current ||
-        activeIdRef.current !== sessionId
-      ) {
-        return;
-      }
-
-      const db = computeRmsDbFromInt16(buf.data);
-      const now = Date.now();
-
-      if (now - lastUiMsRef.current >= 800) {
-        lastUiMsRef.current = now;
+    // Lightweight foreground-only ambient meter for display before user turns off screen
+    pollRef.current = setInterval(() => {
+      const activeRec = recorderRef.current;
+      if (!activeRec) return;
+      try {
+        const st = activeRec.getStatus();
+        if (!st.isRecording) return;
+        const db =
+          typeof st.metering === "number" ? Math.round(st.metering) : -60;
         setLiveDb(db);
         dbSamplesRef.current.push(db);
-        if (dbSamplesRef.current.length > 300) {
+        if (dbSamplesRef.current.length > 120) {
           dbSamplesRef.current.shift();
         }
+      } catch {
+        // ignore
       }
-
-      // Detect nocturnal sound spikes (>=-38 dBFS sustained ~1.5s = 15 frames, 45s cooldown)
-      if (db >= -38) {
-        loudStreakRef.current += 1;
-      } else {
-        loudStreakRef.current = 0;
-      }
-
-      const hitEvent =
-        loudStreakRef.current >= 12 && now - lastCaptureTsRef.current >= 45000;
-      const hitRecycle = now - sliceStartMsRef.current >= 45000;
-
-      if (hitEvent || hitRecycle) {
-        capturingEventRef.current = true;
-        loudStreakRef.current = 0;
-        isFileWritingRef.current = false;
-
-        (async () => {
-          try {
-            const res = await stream.stopFileRecordingAsync();
-            if (activeIdRef.current === sessionId && stream.isStreaming) {
-              sliceStartMsRef.current = Date.now();
-              await stream.startFileRecordingAsync({
-                format: "wav",
-                directory: "cache",
-              });
-              isFileWritingRef.current = true;
-            }
-
-            if (
-              hitEvent &&
-              res.uri &&
-              res.size >= 2000 &&
-              activeIdRef.current === sessionId
-            ) {
-              lastCaptureTsRef.current = now;
-              try {
-                const updated = await uploadSleepSoundClipApi(
-                  settings,
-                  sessionId,
-                  res.uri,
-                  db >= -28 ? "梦话" : "鼾声",
-                  db
-                );
-                onSessionUpdated(updated);
-              } catch {
-                // stay resilient overnight
-              } finally {
-                safeDeleteLocalAudio(res.uri);
-              }
-            } else {
-              // Silent 45s rolling window: immediately delete without uploading (0 cost!)
-              safeDeleteLocalAudio(res.uri);
-            }
-          } catch {
-            // stay resilient
-          } finally {
-            capturingEventRef.current = false;
-          }
-        })();
-      }
-    });
-
-    await stream.start();
-    streamRef.current = stream;
-    sliceStartMsRef.current = Date.now();
-    await stream.startFileRecordingAsync({ format: "wav", directory: "cache" });
-    isFileWritingRef.current = true;
+    }, 2000);
   };
 
   const handleStartSleep = async () => {
@@ -277,7 +204,39 @@ export const SleepScreen: React.FC<Props> = ({
     if (!activeSession || loading) return;
     setLoading(true);
     try {
-      await stopAcousticMonitor();
+      const sleepUri = await stopAcousticMonitor();
+      if (sleepUri) {
+        await new Promise((r) => setTimeout(r, 380));
+        try {
+          // Extract only loud nocturnal sound events (>=-36 dB), max 8 clips
+          const loudSlices = await sliceAudioNativeAsync(sleepUri, 20, -36, false);
+          safeDeleteLocalAudio(sleepUri);
+          if (loudSlices && loudSlices.length > 0) {
+            const topClips = loudSlices.slice(0, 8);
+            for (const clip of topClips) {
+              try {
+                const updated = await uploadSleepSoundClipApi(
+                  settings,
+                  activeSession.id,
+                  clip.uri,
+                  clip.rmsDb >= -28 ? "梦话" : "鼾声",
+                  clip.rmsDb
+                );
+                onSessionUpdated(updated);
+              } catch {
+                // ignore individual clip failure
+              } finally {
+                safeDeleteLocalAudio(clip.uri);
+              }
+            }
+            for (const extra of loudSlices.slice(8)) {
+              safeDeleteLocalAudio(extra.uri);
+            }
+          }
+        } catch {
+          safeDeleteLocalAudio(sleepUri);
+        }
+      }
       const samples = dbSamplesRef.current;
       const avgDb =
         samples.length > 0

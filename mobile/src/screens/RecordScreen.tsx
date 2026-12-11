@@ -35,6 +35,7 @@ interface Props {
   pendingTodoCount: number;
   onStart: () => Promise<void>;
   onStop: () => Promise<void>;
+  onCheckpoint: () => Promise<void>;
   onTogglePrivacy: () => Promise<void>;
   onVoiceprintUpdated: (vp: VoiceprintStatus) => void;
   onUndoSuccess: () => void;
@@ -49,6 +50,7 @@ export const RecordScreen: React.FC<Props> = ({
   pendingTodoCount,
   onStart,
   onStop,
+  onCheckpoint,
   onTogglePrivacy,
   onVoiceprintUpdated,
   onUndoSuccess,
@@ -57,7 +59,20 @@ export const RecordScreen: React.FC<Props> = ({
   const [enrolling, setEnrolling] = useState(false);
   const [enrollCountdown, setEnrollCountdown] = useState(0);
   const [undoLoading, setUndoLoading] = useState(false);
+  const [checkpointLoading, setCheckpointLoading] = useState(false);
   const [showLogs, setShowLogs] = useState(false);
+
+  const handleCheckpoint = async () => {
+    if (checkpointLoading) return;
+    setCheckpointLoading(true);
+    try {
+      await onCheckpoint();
+    } catch (err) {
+      Alert.alert("整理对话失败", (err as Error).message);
+    } finally {
+      setCheckpointLoading(false);
+    }
+  };
 
   const normalizedLevel = Math.max(
     0,
@@ -330,6 +345,26 @@ export const RecordScreen: React.FC<Props> = ({
             </View>
           </View>
 
+          {isLive && (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              style={styles.checkpointBtn}
+              disabled={checkpointLoading || recorderState.isProcessingQueue}
+              onPress={handleCheckpoint}
+            >
+              {checkpointLoading || recorderState.isProcessingQueue ? (
+                <ActivityIndicator size="small" color={colors.primary} />
+              ) : (
+                <Ionicons name="sparkles-outline" size={16} color={colors.primary} />
+              )}
+              <Text style={styles.checkpointBtnText}>
+                {recorderState.isProcessingQueue
+                  ? "正在切片转写中..."
+                  : "整理已录对话（保持继续录）"}
+              </Text>
+            </TouchableOpacity>
+          )}
+
           <View style={styles.pillRow}>
             <TouchableOpacity
               style={styles.pillBtn}
@@ -482,7 +517,23 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 10,
     width: "100%",
-    marginTop: 18,
+    marginTop: 14,
+  },
+  checkpointBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    width: "100%",
+    marginTop: 14,
+    paddingVertical: 11,
+    borderRadius: 18,
+    backgroundColor: colors.primarySoft,
+  },
+  checkpointBtnText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: colors.primary,
   },
   pillBtn: {
     flex: 1,

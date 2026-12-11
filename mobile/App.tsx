@@ -84,7 +84,8 @@ export default function App() {
   const [recorderState, setRecorderState] = useState<RecorderState>({
     isRecording: false,
     isPrivacyPaused: false,
-    meteringDb: -160,
+    isProcessingQueue: false,
+    meteringDb: -100,
     isVoiceActive: false,
     chunkElapsedSec: 0,
     uploadedCount: 0,
@@ -263,6 +264,7 @@ export default function App() {
               pendingTodoCount={pendingTodoCount}
               onStart={() => engineRef.current!.start()}
               onStop={() => engineRef.current!.stop()}
+              onCheckpoint={() => engineRef.current!.checkpointAndAnalyze()}
               onTogglePrivacy={handleTogglePrivacy}
               onVoiceprintUpdated={setVoiceprint}
               onUndoSuccess={() => refreshAll(settings)}
